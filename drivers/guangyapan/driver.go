@@ -222,7 +222,7 @@ func (d *GuangYaPan) Link(ctx context.Context, file model.Obj, args model.LinkAr
 	}
 
 	var resp downloadResp
-	if err := d.postAPI(ctx, "/nd.bizuserres.s/v1/get_res_download_url", map[string]any{
+	if err := d.postAPI(ctx, "/userres/v1/get_res_download_url", map[string]any{
 		"fileId": file.GetID(),
 	}, &resp); err != nil {
 		return nil, err
@@ -233,7 +233,7 @@ func (d *GuangYaPan) Link(ctx context.Context, file model.Obj, args model.LinkAr
 		url = strings.TrimSpace(resp.Data.DownloadURL)
 	}
 	if url == "" {
-		return nil, errors.New("empty download url")
+		return nil, fmt.Errorf("empty download url: code=%d msg=%s", resp.Code, strings.TrimSpace(resp.Msg))
 	}
 	return &model.Link{URL: url}, nil
 }
