@@ -162,6 +162,8 @@ func admin(g *gin.RouterGroup) {
 	storage.POST("/enable", handles.EnableStorage)
 	storage.POST("/disable", handles.DisableStorage)
 	storage.POST("/load_all", handles.LoadAllStorages)
+	storage.POST("/quark_qr/start", handles.StartQuarkQRLogin)
+	storage.POST("/quark_qr/poll", handles.PollQuarkQRLogin)
 
 	driver := g.Group("/driver")
 	driver.GET("/list", handles.ListDriverInfo)
