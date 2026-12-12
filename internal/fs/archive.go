@@ -61,6 +61,13 @@ func (t *ArchiveDownloadTask) Run() error {
 	return nil
 }
 
+// cacheFullProgress returns the overall progress, in percent, of caching all
+// archive parts: cur bytes of earlier parts are done and the current part of
+// size bytes is p percent done.
+func cacheFullProgress(cur, size, total int64, p float64) float64 {
+	return (float64(cur) + float64(size)*p/100.0) / float64(total) * 100.0
+}
+
 func (t *ArchiveDownloadTask) RunWithoutPushUploadTask() (*ArchiveContentUploadTask, error) {
 	var err error
 	if t.srcStorage == nil {
@@ -92,7 +99,7 @@ func (t *ArchiveDownloadTask) RunWithoutPushUploadTask() (*ArchiveContentUploadT
 		for _, s := range ss {
 			if s.GetFile() == nil {
 				_, err = stream.CacheFullInTempFileAndUpdateProgress(s, func(p float64) {
-					t.SetProgress((float64(cur) + float64(s.GetSize())*p/100.0) / float64(total))
+					t.SetProgress(cacheFullProgress(cur, s.GetSize(), total, p))
 				})
 			}
 			cur += s.GetSize()
