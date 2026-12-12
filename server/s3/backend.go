@@ -296,6 +296,13 @@ func (b *s3Backend) PutObject(
 		ti, _ = swift.FloatStringToTime(val)
 	}
 
+	// Most S3 clients send no mtime metadata. Fall back to the upload time,
+	// as the WebDAV and web upload handlers do, instead of passing a zero
+	// time that storage drivers reject.
+	if ti.IsZero() {
+		ti = time.Now()
+	}
+
 	obj := model.Object{
 		Name:     path.Base(fp),
 		Size:     size,
