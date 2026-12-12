@@ -93,7 +93,25 @@ func (b *s3Backend) ListBucket(ctx context.Context, bucketName string, prefix *g
 		return nil, err
 	}
 
-	return b.pager(response, page)
+	response, err = b.pager(response, page)
+	if err != nil {
+		return nil, err
+	}
+	// gofakes3 会在分页后补入当前目录占位对象，但零时间会使 XML 缺少
+	// LastModified。提前提供完整对象，避免 HBS 等客户端解析失败。
+	if strings.HasSuffix(prefix.Prefix, "/") {
+		for _, item := range response.Contents {
+			if item.Key == prefix.Prefix {
+				return response, nil
+			}
+		}
+		response.Add(&gofakes3.Content{
+			Key:          prefix.Prefix,
+			LastModified: gofakes3.NewContentTime(time.Now().UTC()),
+			StorageClass: gofakes3.StorageStandard,
+		})
+	}
+	return response, nil
 }
 
 // HeadObject returns the fileinfo for the given object name.
@@ -141,7 +159,7 @@ func (b *s3Backend) HeadObject(ctx context.Context, bucketName, objectName strin
 	}, nil
 }
 
-// GetObject fetchs the object from the filesystem.
+// GetObject fetches the object from the filesystem.
 func (b *s3Backend) GetObject(ctx context.Context, bucketName, objectName string, rangeRequest *gofakes3.ObjectRangeRequest) (obj *gofakes3.Object, err error) {
 	bucket, err := getBucketByName(bucketName)
 	if err != nil {
@@ -296,6 +314,13 @@ func (b *s3Backend) PutObject(
 		ti, _ = swift.FloatStringToTime(val)
 	}
 
+	// Most S3 clients send no mtime metadata. Fall back to the upload time,
+	// as the WebDAV and web upload handlers do, instead of passing a zero
+	// time that storage drivers reject.
+	if ti.IsZero() {
+		ti = time.Now()
+	}
+
 	obj := model.Object{
 		Name:     path.Base(fp),
 		Size:     size,
@@ -359,7 +384,7 @@ func (b *s3Backend) deleteObject(ctx context.Context, bucketName, objectName str
 
 	fp := path.Join(bucketPath, objectName)
 	fmeta, _ := op.GetNearestMeta(fp)
-	// S3 does not report an error when attemping to delete a key that does not exist, so
+	// S3 does not report an error when attempting to delete a key that does not exist, so
 	// we need to skip IsNotExist errors.
 	if _, err := fs.Get(context.WithValue(ctx, "meta", fmeta), fp, &fs.GetArgs{}); err != nil && !errs.IsObjectNotFound(err) {
 		return err
