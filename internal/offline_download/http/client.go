@@ -65,7 +65,7 @@ func (s SimpleHttp) Run(task *tool.DownloadTask) error {
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("http status code %d", resp.StatusCode)
 	}
-	// If Path is empty, use Hostname; otherwise, filePath euqals TempDir which causes os.Create to fail
+	// If Path is empty, use Hostname; otherwise, filePath equals TempDir which causes os.Create to fail
 	urlPath := _u.Path
 	if urlPath == "" {
 		urlPath = strings.ReplaceAll(_u.Host, ".", "_")
