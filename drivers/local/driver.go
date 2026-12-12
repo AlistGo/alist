@@ -334,24 +334,44 @@ func (d *Local) Rename(ctx context.Context, srcObj model.Obj, newName string) er
 }
 
 func (d *Local) Copy(_ context.Context, srcObj, dstDir model.Obj) error {
-	return copyPath(srcObj.GetPath(), filepath.Join(dstDir.GetPath(), srcObj.GetName()), true)
+	return copyPath(srcObj.GetPath(), filepath.Join(dstDir.GetPath(), srcObj.GetName()), true, nil)
+}
+
+// refuseSpecial rejects the files a copy would skip or cannot read, so that
+// they are not deleted without a copy.
+func refuseSpecial(mode fs.FileMode, path string) error {
+	if mode&(fs.ModeDevice|fs.ModeCharDevice|fs.ModeSocket|fs.ModeIrregular) != 0 {
+		return fmt.Errorf("cannot move special file %s across devices", path)
+	}
+	return nil
 }
 
 // moveAcrossDevices moves src to dst when os.Rename cannot.
 func moveAcrossDevices(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if err := refuseSpecial(info.Mode(), src); err != nil {
+		return err
+	}
 	// copying would merge into an existing folder or write through a symlink
 	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("cannot move %s: %s is not free", src, dst)
 	}
+	// the copy does not call skip for src itself, hence the check above
+	skip := func(info fs.FileInfo, path, _ string) (bool, error) {
+		return false, refuseSpecial(info.Mode(), path)
+	}
 	// only root can give a file to another user
-	if err := copyPath(src, dst, os.Geteuid() == 0); err != nil {
+	if err := copyPath(src, dst, os.Geteuid() == 0, skip); err != nil {
 		_ = os.RemoveAll(dst)
 		return err
 	}
 	return os.RemoveAll(src)
 }
 
-func copyPath(srcPath, dstPath string, preserveOwner bool) error {
+func copyPath(srcPath, dstPath string, preserveOwner bool, skip func(fs.FileInfo, string, string) (bool, error)) error {
 	if utils.IsSubPath(srcPath, dstPath) {
 		return fmt.Errorf("the destination folder is a subfolder of the source folder")
 	}
@@ -360,6 +380,7 @@ func copyPath(srcPath, dstPath string, preserveOwner bool) error {
 		Sync:          true, // Sync file to disk after copy, may have performance penalty in filesystem such as ZFS
 		PreserveTimes: true,
 		PreserveOwner: preserveOwner,
+		Skip:          skip,
 	})
 }
 

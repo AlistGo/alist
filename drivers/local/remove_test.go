@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,4 +184,71 @@ func TestRemoveReturnsOtherRenameErrors(t *testing.T) {
 	}
 	assertContent(t, src, "hello")
 	assertGone(t, filepath.Join(bin, "a.txt"))
+}
+
+func TestRemoveKeepsSocketsItCannotCopy(t *testing.T) {
+	failRename(t, syscall.EXDEV)
+
+	for name, node := range map[string]string{"socket": "s", "socket in a folder": "d/s"} {
+		t.Run(name, func(t *testing.T) {
+			// socket paths are limited to about 100 bytes, too short for t.TempDir
+			root, err := os.MkdirTemp("", "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(root) })
+			path := filepath.Join(root, node)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.Listen("unix", path)
+			if err != nil {
+				t.Skip("unix sockets not available:", err)
+			}
+			t.Cleanup(func() { _ = listener.Close() })
+			bin := t.TempDir()
+			top, _, isFolder := strings.Cut(node, "/")
+			obj := &model.Object{Name: top, Path: filepath.Join(root, top), IsFolder: isFolder}
+			d := &Local{Addition: Addition{RecycleBinPath: bin}}
+
+			err = d.Remove(context.Background(), obj)
+			if err == nil || !strings.Contains(err.Error(), "special file") {
+				t.Fatalf("error = %v, want the special file error", err)
+			}
+			if _, err := os.Lstat(path); err != nil {
+				t.Fatal("socket is gone:", err)
+			}
+			assertGone(t, filepath.Join(bin, top))
+		})
+	}
+}
+
+func TestRemoveMissingSourceAcrossDevices(t *testing.T) {
+	failRename(t, syscall.EXDEV)
+	d := &Local{Addition: Addition{RecycleBinPath: t.TempDir()}}
+	obj := &model.Object{Name: "gone", Path: filepath.Join(t.TempDir(), "gone")}
+
+	if err := d.Remove(context.Background(), obj); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("error = %v, want not exist", err)
+	}
+}
+
+func TestRefuseSpecial(t *testing.T) {
+	for _, tc := range []struct {
+		mode    fs.FileMode
+		refused bool
+	}{
+		{mode: 0},
+		{mode: fs.ModeDir},
+		{mode: fs.ModeSymlink},
+		{mode: fs.ModeNamedPipe},
+		{mode: fs.ModeDevice, refused: true},
+		{mode: fs.ModeCharDevice, refused: true},
+		{mode: fs.ModeSocket, refused: true},
+		{mode: fs.ModeIrregular, refused: true},
+	} {
+		if err := refuseSpecial(tc.mode, "x"); (err != nil) != tc.refused {
+			t.Errorf("refuseSpecial(%v) = %v, want refused %v", tc.mode, err, tc.refused)
+		}
+	}
 }
