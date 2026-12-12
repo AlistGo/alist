@@ -221,9 +221,28 @@ func (d *GuangYaPan) Link(ctx context.Context, file model.Obj, args model.LinkAr
 		return nil, err
 	}
 
+	// Some accounts still need the legacy download endpoint.
+	var failures []error
+	for _, path := range []string{
+		"/userres/v1/get_res_download_url",
+		"/nd.bizuserres.s/v1/get_res_download_url",
+	} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		link, err := d.getDownloadLink(ctx, path, file.GetID())
+		if err == nil {
+			return link, nil
+		}
+		failures = append(failures, fmt.Errorf("%s: %w", path, err))
+	}
+	return nil, errors.Join(failures...)
+}
+
+func (d *GuangYaPan) getDownloadLink(ctx context.Context, path, fileID string) (*model.Link, error) {
 	var resp downloadResp
-	if err := d.postAPI(ctx, "/userres/v1/get_res_download_url", map[string]any{
-		"fileId": file.GetID(),
+	if err := d.postAPI(ctx, path, map[string]any{
+		"fileId": fileID,
 	}, &resp); err != nil {
 		return nil, err
 	}
