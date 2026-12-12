@@ -33,16 +33,22 @@ func ListStorages(c *gin.Context) {
 }
 
 func CreateStorage(c *gin.Context) {
-	var req model.Storage
+	var req storageSaveRequest
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	if id, err := op.CreateStorage(c, req); err != nil {
+	if !applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) {
+		return
+	}
+	if id, err := op.CreateStorage(c, req.Storage); err != nil {
 		common.ErrorWithDataResp(c, err, 500, gin.H{
 			"id": id,
 		}, true)
 	} else {
+		if req.QuarkQRSessionID != "" {
+			quarkQRManager.Remove(req.QuarkQRSessionID)
+		}
 		common.SuccessResp(c, gin.H{
 			"id": id,
 		})
@@ -50,14 +56,20 @@ func CreateStorage(c *gin.Context) {
 }
 
 func UpdateStorage(c *gin.Context) {
-	var req model.Storage
+	var req storageSaveRequest
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	if err := op.UpdateStorage(c, req); err != nil {
+	if !applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) {
+		return
+	}
+	if err := op.UpdateStorage(c, req.Storage); err != nil {
 		common.ErrorResp(c, err, 500, true)
 	} else {
+		if req.QuarkQRSessionID != "" {
+			quarkQRManager.Remove(req.QuarkQRSessionID)
+		}
 		common.SuccessResp(c)
 	}
 }

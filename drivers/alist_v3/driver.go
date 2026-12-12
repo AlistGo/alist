@@ -129,6 +129,9 @@ func (d *AListV3) Link(ctx context.Context, file model.Obj, args model.LinkArgs)
 	}
 	return &model.Link{
 		URL: resp.Data.RawURL,
+		Header: http.Header{
+			"User-Agent": []string{userAgent},
+		},
 	}, nil
 }
 
