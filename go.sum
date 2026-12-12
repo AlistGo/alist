@@ -586,6 +586,8 @@ github.com/okatu-loli/115driver v1.2.3-1 h1:UoBEREqh6RD6WlxiJ2Z29JxNZ/UcoChvdHn9
 github.com/okatu-loli/115driver v1.2.3-1/go.mod h1:Zk7Qz7SYO1QU0SJIne6DnUD2k36S3wx/KbsQpxcfY/Y=
 github.com/okatu-loli/go-123pan v1.1.1 h1:EC1vZ3eS2VuOm+GqHSdGViiEWcdXBdlHUsYcVpN0fKM=
 github.com/okatu-loli/go-123pan v1.1.1/go.mod h1:Qan9+Iv2xzrciEe27SPoPBtiz+iJg/zyDT4zz0l+pRs=
+github.com/okatu-loli/go-guangyapan-open v0.1.0 h1:yT9CMLbpojMhqSIy6uuHgatASqrfMyo9cKQJO6t5t6Q=
+github.com/okatu-loli/go-guangyapan-open v0.1.0/go.mod h1:iQ+vyIENkVuM8eBxa+gvp5vyyGwBjCAnQ8c9LK8dCiw=
 github.com/otiai10/copy v1.14.0 h1:dCI/t1iTdYGtkvCuBG2BgR6KZa83PTclw4U5n2wAllU=
 github.com/otiai10/copy v1.14.0/go.mod h1:ECfuL02W+/FkTWZWgQqXPWZgW9oeKCSQ5qVfSc4qc4w=
 github.com/otiai10/mint v1.5.1 h1:XaPLeE+9vGbuyEHem1JNk3bYc7KKqyI/na0/mLd/Kks=

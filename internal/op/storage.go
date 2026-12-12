@@ -332,13 +332,14 @@ func DeleteStorageById(ctx context.Context, id uint) error {
 
 // MustSaveDriverStorage call from specific driver
 func MustSaveDriverStorage(driver driver.Driver) {
-	err := saveDriverStorage(driver)
+	err := SaveDriverStorage(driver)
 	if err != nil {
 		log.Errorf("failed save driver storage: %s", err)
 	}
 }
 
-func saveDriverStorage(driver driver.Driver) error {
+// SaveDriverStorage returns persistence failures to drivers that rotate credentials.
+func SaveDriverStorage(driver driver.Driver) error {
 	storage := driver.GetStorage()
 	addition := driver.GetAddition()
 	str, err := utils.Json.MarshalToString(addition)
