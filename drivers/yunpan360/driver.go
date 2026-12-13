@@ -184,14 +184,14 @@ func (d *Yunpan360) MakeDir(ctx context.Context, parentDir model.Obj, dirName st
 		return nil, errs.NotImplement
 	}
 
-	fullPath := ensureDirAPIPath(stdpath.Join(parentDir.GetPath(), dirName))
+	fullPath := joinRemotePath(firstNonEmpty(parentDir.GetPath(), d.RootFolderPath), dirName)
 	resp, err := d.openMakeDir(ctx, fullPath)
 	if err != nil {
 		return nil, err
 	}
 	obj := &model.Object{
 		ID:       resp.Data.NID,
-		Path:     normalizeRemotePath(fullPath),
+		Path:     fullPath,
 		Name:     dirName,
 		Size:     0,
 		Modified: time.Now(),
@@ -230,10 +230,7 @@ func (d *Yunpan360) Rename(ctx context.Context, srcObj model.Obj, newName string
 		if err := d.cookieRename(ctx, srcObj, targetName); err != nil {
 			return nil, err
 		}
-		parentPath := stdpath.Dir(srcObj.GetPath())
-		if parentPath == "." {
-			parentPath = "/"
-		}
+		parentPath := stdpath.Dir(normalizeRemotePath(srcObj.GetPath()))
 		return cloneObj(srcObj, stdpath.Join(parentPath, targetName), targetName), nil
 	}
 	if d.authMode() != authTypeAPIKey {

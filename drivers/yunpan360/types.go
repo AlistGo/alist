@@ -234,12 +234,21 @@ type OpenNode struct {
 	SrcPic     string      `json:"srcpic"`
 }
 
-func (n OpenNode) toObj(parentPath string) model.Obj {
+func (n OpenNode) objectName() string {
+	// File.getList can return a full path in either name or fname.
+	// Extract the leaf before AList maps slashes in names to pipes.
 	name := firstNonEmpty(strings.TrimSpace(n.Name), strings.TrimSpace(n.FName))
-	objPath := normalizeRemotePath(firstNonEmpty(n.FPath, n.Path))
-	if objPath == "" || !pathLooksLikeObject(objPath, name) {
-		objPath = joinRemotePath(parentPath, name)
+	// Only split rooted pipe paths, preserving names like "a|b.txt".
+	if strings.HasPrefix(name, "|") {
+		name = strings.ReplaceAll(name, "|", "/")
 	}
+	return stdPathBase(strings.TrimRight(name, "/"))
+}
+
+func (n OpenNode) toObj(parentPath string) model.Obj {
+	name := n.objectName()
+	// The list parent is authoritative: path may refer to the parent itself.
+	objPath := joinRemotePath(parentPath, name)
 	isDir := parseOpenDir(n.IsDir, n.Type)
 	thumb := ""
 	if !isDir {
