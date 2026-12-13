@@ -359,8 +359,7 @@ func (d *Yunpan360) cookieDownloadURLOnce(ctx context.Context, file model.Obj, r
 }
 
 func (d *Yunpan360) cookieRename(ctx context.Context, srcObj model.Obj, newName string) error {
-	path := normalizeRemotePath(srcObj.GetPath())
-	if path == "" {
+	if srcObj.GetPath() == "" {
 		return errors.New("missing object path")
 	}
 	nid := strings.TrimSpace(srcObj.GetID())
@@ -368,15 +367,20 @@ func (d *Yunpan360) cookieRename(ctx context.Context, srcObj model.Obj, newName 
 		return errors.New("missing object id")
 	}
 
-	ownerQID, err := d.resolveCookieOwnerQID(ctx, srcObj, false)
-	if err != nil {
-		return err
+	// The web client defaults owner_qid to "0" for the user's own files.
+	ownerQID := firstNonEmpty(strings.TrimSpace(d.OwnerQID), "0")
+	if obj, ok := srcObj.(*YunpanObject); ok {
+		ownerQID = firstNonEmpty(strings.TrimSpace(obj.OwnerQID), ownerQID)
+	}
+	// newpath is a leaf name. Directories require a slash on both fields.
+	if srcObj.IsDir() {
+		newName = ensureDirSuffix(newName)
 	}
 
 	return d.cookieRequestForm(ctx, "/file/rename", map[string]string{
-		"path":      path,
+		"path":      apiPathForObj(srcObj),
 		"nid":       nid,
-		"newpath":   strings.TrimSuffix(strings.TrimSpace(newName), "/"),
+		"newpath":   newName,
 		"owner_qid": ownerQID,
 	}, nil)
 }
@@ -710,6 +714,7 @@ func (d *Yunpan360) cookieMakeDir(ctx context.Context, fullPath string) (*Cookie
 
 func (d *Yunpan360) openMakeDir(ctx context.Context, fullPath string) (*OpenMkdirResp, error) {
 	var resp OpenMkdirResp
+	// File.mkdir signs and sends the entire directory path, including both slashes.
 	body := map[string]string{"fname": ensureDirAPIPath(fullPath)}
 	err := d.openPOST(ctx, "File.mkdir", body, nil, body, &resp, true)
 	if err != nil {
