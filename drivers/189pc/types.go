@@ -70,12 +70,23 @@ func (e *RespErr) Error() string {
 
 // 登陆需要的参数
 type LoginParam struct {
+	baseLoginParam
 	// 加密后的用户名和密码
 	RsaUsername string
 	RsaPassword string
 
 	// rsa密钥
 	jRsaKey string
+}
+
+type qrLoginParam struct {
+	baseLoginParam
+	UUID      string `json:"uuid"`
+	EncryUUID string `json:"encryuuid"`
+}
+
+type baseLoginParam struct {
+	Referer string
 
 	// 请求头参数
 	Lt    string
@@ -107,7 +118,7 @@ type LoginResp struct {
 
 // 刷新session返回
 type UserSessionResp struct {
-	ResCode    int    `json:"res_code"`
+	ResCode    String `json:"res_code"`
 	ResMessage string `json:"res_message"`
 
 	LoginName string `json:"loginName"`

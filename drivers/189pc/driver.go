@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alist-org/alist/v3/drivers/base"
@@ -25,8 +27,11 @@ type Cloud189PC struct {
 
 	client *resty.Client
 
-	loginParam *LoginParam
-	tokenInfo  *AppSessionResp
+	loginParam    *LoginParam
+	qrParam       *qrLoginParam
+	authMu        sync.Mutex
+	tokenInfo     atomic.Pointer[AppSessionResp]
+	stopKeepAlive func()
 
 	uploadThread int
 
@@ -84,13 +89,8 @@ func (y *Cloud189PC) Init(ctx context.Context) (err error) {
 			})
 		}
 
-		// 避免重复登陆
-		identity := utils.GetMD5EncodeStr(y.Username + y.Password)
-		if !y.isLogin() || y.identity != identity {
-			y.identity = identity
-			if err = y.login(); err != nil {
-				return
-			}
+		if err = y.initAuth(ctx); err != nil {
+			return err
 		}
 	}
 
@@ -114,6 +114,9 @@ func (y *Cloud189PC) Init(ctx context.Context) (err error) {
 			utils.Log.Errorf("cleanFamilyTransferFolderError:%s", err)
 		}
 	})
+	if y.ref == nil {
+		y.startKeepAlive()
+	}
 	return
 }
 
@@ -127,6 +130,10 @@ func (d *Cloud189PC) InitReference(storage driver.Driver) error {
 }
 
 func (y *Cloud189PC) Drop(ctx context.Context) error {
+	if y.stopKeepAlive != nil {
+		y.stopKeepAlive()
+		y.stopKeepAlive = nil
+	}
 	y.ref = nil
 	return nil
 }
