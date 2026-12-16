@@ -279,8 +279,11 @@ func (d *Mediafire) getForm(endpoint string, query map[string]string, resp inter
 }
 
 func (d *Mediafire) postForm(endpoint string, data map[string]string, resp interface{}) ([]byte, error) {
-	req := base.RestyClient.R()
+	return d.postFormContext(context.Background(), endpoint, data, resp)
+}
 
+func (d *Mediafire) postFormContext(ctx context.Context, endpoint string, data map[string]string, resp interface{}) ([]byte, error) {
+	req := base.RestyClient.R().SetContext(ctx)
 	req.SetFormData(data)
 
 	req.SetHeaders(map[string]string{

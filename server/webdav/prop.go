@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alist-org/alist/v3/internal/fs"
 	"github.com/alist-org/alist/v3/internal/model"
 	"github.com/alist-org/alist/v3/server/common"
 )
@@ -110,6 +111,9 @@ var liveProps = map[xml.Name]struct {
 	// dir is true if the property applies to directories.
 	dir bool
 }{
+	// RFC 4331 quota is only queried when explicitly requested, not on allprop.
+	{Space: "DAV:", Local: "quota-used-bytes"}:      {},
+	{Space: "DAV:", Local: "quota-available-bytes"}: {},
 	{Space: "DAV:", Local: "resourcetype"}: {
 		findFn: findResourceType,
 		dir:    true,
@@ -196,7 +200,12 @@ func props(ctx context.Context, ls LockSystem, fi model.Obj, pnames []xml.Name) 
 
 	pstatOK := Propstat{Status: http.StatusOK}
 	pstatNotFound := Propstat{Status: http.StatusNotFound}
+	quota := quotaProperties(ctx, fi, pnames, fs.Quota)
 	for _, pn := range pnames {
+		if value, ok := quota[pn]; ok {
+			pstatOK.Props = append(pstatOK.Props, Property{XMLName: pn, InnerXML: []byte(value)})
+			continue
+		}
 		// If this file has dead properties, check if they contain pn.
 		if dp, ok := deadProps[pn]; ok {
 			pstatOK.Props = append(pstatOK.Props, dp)

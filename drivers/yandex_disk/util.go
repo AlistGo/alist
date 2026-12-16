@@ -35,7 +35,11 @@ func (d *YandexDisk) refreshToken() error {
 }
 
 func (d *YandexDisk) request(pathname string, method string, callback base.ReqCallback, resp interface{}) ([]byte, error) {
-	u := "https://cloud-api.yandex.net/v1/disk/resources" + pathname
+	return d.diskRequest("/resources"+pathname, method, callback, resp)
+}
+
+func (d *YandexDisk) diskRequest(pathname string, method string, callback base.ReqCallback, resp interface{}) ([]byte, error) {
+	u := "https://cloud-api.yandex.net/v1/disk" + pathname
 	req := base.RestyClient.R()
 	req.SetHeader("Authorization", "OAuth "+d.AccessToken)
 	if callback != nil {
@@ -57,7 +61,7 @@ func (d *YandexDisk) request(pathname string, method string, callback base.ReqCa
 			if err != nil {
 				return nil, err
 			}
-			return d.request(pathname, method, callback, resp)
+			return d.diskRequest(pathname, method, callback, resp)
 		}
 		return nil, errors.New(e.Description)
 	}

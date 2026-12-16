@@ -222,16 +222,15 @@ func (d *Yun139) request(pathname string, method string, callback base.ReqCallba
 }
 
 func (d *Yun139) requestRoute(data interface{}, resp interface{}) ([]byte, error) {
-	url := "https://user-njs.yun.139.com/user/route/qryRoutePolicy"
-	req := base.RestyClient.R()
+	return d.userRequest(context.Background(), "/user/route/qryRoutePolicy", data, resp)
+}
+
+func (d *Yun139) userRequest(ctx context.Context, path string, data interface{}, resp interface{}) ([]byte, error) {
+	url := "https://user-njs.yun.139.com" + path
+	req := base.RestyClient.R().SetContext(ctx)
 	randStr := random.String(16)
 	ts := time.Now().Format("2006-01-02 15:04:05")
-	callback := func(req *resty.Request) {
-		req.SetBody(data)
-	}
-	if callback != nil {
-		callback(req)
-	}
+	req.SetBody(data)
 	body, err := utils.Json.Marshal(req.Body)
 	if err != nil {
 		return nil, err
@@ -265,7 +264,9 @@ func (d *Yun139) requestRoute(data interface{}, resp interface{}) ([]byte, error
 	var e BaseResp
 	req.SetResult(&e)
 	res, err := req.Execute(http.MethodPost, url)
-	log.Debugln(res.String())
+	if err != nil {
+		return nil, err
+	}
 	if !e.Success {
 		return nil, errors.New(e.Message)
 	}

@@ -29,6 +29,17 @@ type Other interface {
 	Other(ctx context.Context, args model.OtherArgs) (interface{}, error)
 }
 
+// Quota is optional: unsupported storage must not invent a capacity.
+type Quota interface {
+	GetQuota(ctx context.Context) (model.StorageQuota, error)
+}
+
+// QuotaSource is implemented by virtual drivers backed by one AList path.
+// An empty path means there is no unique quota to report.
+type QuotaSource interface {
+	QuotaSource() string
+}
+
 type Reader interface {
 	// List files in the path
 	// if identify files by path, need to set ID with path,like path.Join(dir.GetID(), obj.GetName())

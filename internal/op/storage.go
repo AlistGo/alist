@@ -436,3 +436,13 @@ func GetBalancedStorage(path string) driver.Driver {
 		return storages[i]
 	}
 }
+
+// GetSingleStorage resolves a quota without advancing the load balancer.
+// Different accounts behind a balanced path need not share a quota.
+func GetSingleStorage(path string) driver.Driver {
+	matches := getStoragesByPath(utils.FixAndCleanPath(path))
+	if len(matches) != 1 {
+		return nil
+	}
+	return matches[0]
+}
