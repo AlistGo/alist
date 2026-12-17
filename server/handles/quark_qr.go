@@ -53,11 +53,6 @@ func PollQuarkQRLogin(c *gin.Context) {
 	})
 }
 
-type storageSaveRequest struct {
-	model.Storage
-	QuarkQRSessionID string `json:"quark_qr_session_id"`
-}
-
 func applyQuarkQRSessionToStorage(c *gin.Context, storage *model.Storage, sessionID string) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
