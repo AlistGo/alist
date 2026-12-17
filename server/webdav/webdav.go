@@ -692,6 +692,7 @@ func (h *Handler) handlePropfind(w http.ResponseWriter, r *http.Request) (status
 				infos = append(infos, infoItem{sp, info})
 			}
 			for _, item := range infos {
+				itemCtx := context.WithValue(ctx, quotaPathKey{}, item.path)
 				var pstats []Propstat
 				if pf.Propname != nil {
 					pnames, err := propnames(ctx, h.LockSystem, item.info)
@@ -704,12 +705,12 @@ func (h *Handler) handlePropfind(w http.ResponseWriter, r *http.Request) (status
 					}
 					pstats = append(pstats, pstat)
 				} else if pf.Allprop != nil {
-					pstats, err = allprop(ctx, h.LockSystem, item.info, pf.Prop)
+					pstats, err = allprop(itemCtx, h.LockSystem, item.info, pf.Prop)
 					if err != nil {
 						return http.StatusInternalServerError, err
 					}
 				} else {
-					pstats, err = props(ctx, h.LockSystem, item.info, pf.Prop)
+					pstats, err = props(itemCtx, h.LockSystem, item.info, pf.Prop)
 					if err != nil {
 						return http.StatusInternalServerError, err
 					}
@@ -737,6 +738,7 @@ func (h *Handler) handlePropfind(w http.ResponseWriter, r *http.Request) (status
 	}
 
 	walkFn := func(reqPath string, info model.Obj, err error) error {
+		resourceCtx := context.WithValue(ctx, quotaPathKey{}, reqPath)
 		if err != nil {
 			return err
 		}
@@ -752,9 +754,9 @@ func (h *Handler) handlePropfind(w http.ResponseWriter, r *http.Request) (status
 			}
 			pstats = append(pstats, pstat)
 		} else if pf.Allprop != nil {
-			pstats, err = allprop(ctx, h.LockSystem, info, pf.Prop)
+			pstats, err = allprop(resourceCtx, h.LockSystem, info, pf.Prop)
 		} else {
-			pstats, err = props(ctx, h.LockSystem, info, pf.Prop)
+			pstats, err = props(resourceCtx, h.LockSystem, info, pf.Prop)
 		}
 		if err != nil {
 			return err

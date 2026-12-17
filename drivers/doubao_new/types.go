@@ -1,6 +1,10 @@
 package doubao_new
 
-import "github.com/alist-org/alist/v3/internal/model"
+import (
+	"encoding/json"
+
+	"github.com/alist-org/alist/v3/internal/model"
+)
 
 type BaseResp struct {
 	Code    int    `json:"code"`
@@ -99,9 +103,9 @@ type UserStorageResp struct {
 }
 
 type UserStorageData struct {
-	ShowSizeLimit       bool  `json:"show_size_limit"`
-	TotalSizeLimitBytes int64 `json:"total_size_limit_bytes"`
-	UsedSizeBytes       int64 `json:"used_size_bytes"`
+	ShowSizeLimit       bool        `json:"show_size_limit"`
+	TotalSizeLimitBytes json.Number `json:"total_size_limit_bytes"`
+	UsedSizeBytes       json.Number `json:"used_size_bytes"`
 }
 
 type UploadPrepareResp struct {
