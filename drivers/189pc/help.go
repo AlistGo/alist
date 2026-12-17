@@ -13,22 +13,21 @@ import (
 	"encoding/xml"
 	"fmt"
 	"math"
+	mathrand "math/rand"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/alist-org/alist/v3/internal/model"
-	"github.com/alist-org/alist/v3/pkg/utils/random"
 )
 
 func clientSuffix() map[string]string {
-	rand := random.Rand
 	return map[string]string{
 		"clientType": PC,
 		"version":    VERSION,
 		"channelId":  CHANNEL_ID,
-		"rand":       fmt.Sprintf("%d_%d", rand.Int63n(1e5), rand.Int63n(1e10)),
+		"rand":       fmt.Sprintf("%d_%d", mathrand.Int63n(1e5), mathrand.Int63n(1e10)),
 	}
 }
 
