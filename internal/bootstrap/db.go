@@ -29,6 +29,7 @@ func InitDB() {
 			SlowThreshold:             time.Second,
 			LogLevel:                  logLevel,
 			IgnoreRecordNotFoundError: true,
+			ParameterizedQueries:      true, // Keep storage cookies and pass tokens out of debug SQL.
 			Colorful:                  true,
 		},
 	)

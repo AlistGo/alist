@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 
+	"github.com/alist-org/alist/v3/drivers/micloud"
 	"github.com/alist-org/alist/v3/internal/conf"
 	"github.com/alist-org/alist/v3/internal/db"
 	"github.com/alist-org/alist/v3/internal/model"
@@ -12,6 +13,23 @@ import (
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
 )
+
+type storageSaveRequest struct {
+	model.Storage
+	CloudLoginID     string `json:"cloud_login_id"`
+	QuarkQRSessionID string `json:"quark_qr_session_id"`
+	WPSQRSessionID   string `json:"wps_qr_session_id"`
+}
+
+func (req *storageSaveRequest) applyLogin(c *gin.Context, editing bool) bool {
+	if (req.CloudLoginID != "" && req.WPSQRSessionID != "") ||
+		(req.QuarkQRSessionID != "" && (req.CloudLoginID != "" || req.WPSQRSessionID != "")) {
+		common.ErrorStrResp(c, "一次只能使用一个登录会话", 400)
+		return false
+	}
+	return applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) &&
+		applyWPSLogin(c, req, editing) && applyCloudLogin(c, req, editing)
+}
 
 func ListStorages(c *gin.Context) {
 	var req model.PageReq
@@ -26,6 +44,10 @@ func ListStorages(c *gin.Context) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
+	for i := range storages {
+		hideWPSCookie(&storages[i])
+		hideCloudCredentials(&storages[i])
+	}
 	common.SuccessResp(c, common.PageResp{
 		Content: storages,
 		Total:   total,
@@ -38,10 +60,13 @@ func CreateStorage(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	if !applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) {
+	if !req.applyLogin(c, false) {
 		return
 	}
-	if id, err := op.CreateStorage(c, req.Storage); err != nil {
+	id, err := op.CreateStorage(c, req.Storage)
+	finishWPSLogin(req.WPSQRSessionID, err == nil || id != 0)
+	finishCloudLogin(req.CloudLoginID, err == nil || id != 0)
+	if err != nil {
 		common.ErrorWithDataResp(c, err, 500, gin.H{
 			"id": id,
 		}, true)
@@ -61,10 +86,30 @@ func UpdateStorage(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	if !applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) {
+	var editCtx context.Context = c
+	if req.Driver == "MiCloud" && req.ID != 0 {
+		// Wait for a pending refresh before retrieving hidden credentials.
+		if current, err := db.GetStorageById(req.ID); err == nil && current.Driver == req.Driver && !current.Disabled {
+			live, _ := op.GetStorageByMountPath(current.MountPath)
+			if drive, ok := live.(*micloud.MiCloud); ok {
+				var release func()
+				editCtx, release = drive.BeginStorageEdit(c.Request.Context())
+				defer release()
+			}
+		}
+	}
+	if !req.applyLogin(c, true) {
 		return
 	}
-	if err := op.UpdateStorage(c, req.Storage); err != nil {
+	err := op.UpdateStorage(editCtx, req.Storage)
+	// The updated credentials may already have been persisted before Init failed.
+	finishWPSLogin(req.WPSQRSessionID, true)
+	finishCloudLogin(req.CloudLoginID, true)
+	if err != nil && (req.CloudLoginID != "" || req.WPSQRSessionID != "") {
+		common.ErrorResp(c, err, 409, true)
+		return
+	}
+	if err != nil {
 		common.ErrorResp(c, err, 500, true)
 	} else {
 		if req.QuarkQRSessionID != "" {
@@ -128,6 +173,8 @@ func GetStorage(c *gin.Context) {
 		common.ErrorResp(c, err, 500, true)
 		return
 	}
+	hideWPSCookie(storage)
+	hideCloudCredentials(storage)
 	common.SuccessResp(c, storage)
 }
 
