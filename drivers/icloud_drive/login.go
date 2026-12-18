@@ -147,14 +147,14 @@ func (f *appleLogin) sendSMS(ctx context.Context) error {
 func (f *appleLogin) codeStep() driver.LoginStep {
 	step := driver.LoginStep{
 		State:   driver.LoginStateInput,
-		Prompt:  "enter_code",
-		Params:  map[string]string{"target": "your Apple device"},
+		Prompt:  "enter_device_code",
 		Message: "Enter the verification code shown on your iPhone, iPad or Mac.",
 		Inputs:  []driver.LoginInput{{Name: "code", Length: 6}},
 		Actions: []string{"sms"},
 	}
 	if f.phone != nil {
-		step.Params["target"] = f.phone.NumberWithDialCode
+		step.Prompt = "enter_sms_code"
+		step.Params = map[string]string{"phone": f.phone.NumberWithDialCode}
 		step.Message = "Enter the verification code sent by SMS to " + f.phone.NumberWithDialCode + "."
 		if len(f.phones) < 2 {
 			step.Actions = []string{"resend"}
@@ -210,7 +210,6 @@ func pcsStep() driver.LoginStep {
 	return driver.LoginStep{
 		State:   driver.LoginStatePending,
 		Prompt:  "approve_on_device",
-		Params:  map[string]string{"device": "your iPhone, iPad or Mac"},
 		Message: "Advanced Data Protection is on: approve the \"Access iCloud Data\" request on your iPhone, iPad or Mac. Access iCloud Data on the Web must be on.",
 	}
 }
