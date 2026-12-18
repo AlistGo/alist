@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,9 +132,16 @@ func TestSMSLoginFlow(t *testing.T) {
 		switch r.URL.Path {
 		case "/pass/sendServiceLoginTicket":
 			sends++
-			return response(200, `{"code":0,"data":{"vCodeLen":6,"wt":30}}`)
+			// like Xiaomi, the code belongs to the session that sent it
+			return response(200, `{"code":0,"data":{"vCodeLen":6,"wt":30}}`, "ick=sms-session; Path=/; Domain=account.xiaomi.com")
 		case "/pass/phoneInfo":
 			checks++
+			if c, err := r.Cookie("ick"); err != nil || c.Value != "sms-session" {
+				return response(200, `{"code":10031,"desc":"not allowed"}`)
+			}
+			if c := r.Header.Get("Cookie"); strings.Count(c, "deviceId=") != 1 {
+				t.Errorf("deviceId sent %d times", strings.Count(c, "deviceId="))
+			}
 			require.Equal(t, phone, r.PostFormValue("user"))
 			if r.PostFormValue("ticket") != "246810" {
 				return response(200, `{"code":0,"data":{"status":1}}`)
