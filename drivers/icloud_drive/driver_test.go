@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/alist-org/alist/v3/internal/driver"
 	"github.com/alist-org/alist/v3/internal/model"
 	"github.com/alist-org/alist/v3/internal/op"
+	"github.com/alist-org/alist/v3/internal/storagelogin"
 	"github.com/alist-org/alist/v3/internal/stream"
 )
 
@@ -381,54 +383,63 @@ func TestLoginWith2FAAndOperations(t *testing.T) {
 	add := Addition{AppleID: "User@Example.com", Password: "s3cret"}
 	add.RootFolderID = rootDriveID
 
-	// wrong password
+	m := storagelogin.NewManager()
+	tgt := storagelogin.Target{Owner: "dev", Driver: "iCloudDrive"}
+	form := func(a Addition) []byte { b, _ := json.Marshal(a); return b }
+
+	// wrong password: the flow ends with Apple's error
 	bad := add
 	bad.Password = "nope"
-	if err := newDriver(bad).Init(ctx); err == nil || !strings.Contains(err.Error(), "incorrect") {
+	if _, _, err := m.Start(ctx, tgt, &ICloudDrive{}, loginMethodAppleID, form(bad)); err == nil || !strings.Contains(err.Error(), "incorrect") {
 		t.Fatalf("wrong password: got %v", err)
 	}
 
-	// save #1: code gets pushed, pending state is kept
-	d := newDriver(add)
-	err := d.Init(ctx)
-	if err == nil || !strings.Contains(err.Error(), "pushed") {
-		t.Fatalf("expected 2FA prompt, got %v", err)
+	// a code is pushed to the trusted devices
+	id, step, err := m.Start(ctx, tgt, &ICloudDrive{}, loginMethodAppleID, form(add))
+	if err != nil || step.State != driver.LoginStateInput || step.Inputs[0].Name != "code" || mock.pushes != 1 {
+		t.Fatalf("expected code step: %+v %v (pushes %d)", step, err, mock.pushes)
 	}
-	if d.AuthState == "" || mock.pushes != 1 {
-		t.Fatalf("pending state not saved (state=%q pushes=%d)", d.AuthState, mock.pushes)
+	// a wrong code keeps the step
+	if step, err = m.Step(ctx, id, tgt, map[string]string{"code": "000000"}); err == nil || step.State != driver.LoginStateInput {
+		t.Fatalf("wrong code: %+v %v", step, err)
 	}
+	// switch to SMS
+	if step, err = m.Step(ctx, id, tgt, map[string]string{"action": "sms"}); err != nil || mock.smsSent != 1 || !strings.Contains(step.Message, "SMS") {
+		t.Fatalf("sms: %+v %v (sent %d)", step, err, mock.smsSent)
+	}
+	if step, err = m.Step(ctx, id, tgt, map[string]string{"code": goodCode}); err != nil || step.State != driver.LoginStateDone {
+		t.Fatalf("sms code: %+v %v", step, err)
+	}
+	m.Cancel(id, tgt)
 
-	// save #2 with a wrong code
-	wrong := d.Addition
-	wrong.TwoFACode = "000000"
-	dw := newDriver(wrong)
-	if err := dw.Init(ctx); err == nil || !strings.Contains(err.Error(), "rejected") {
-		t.Fatalf("wrong code: got %v", err)
+	// right pushed code: the result holds the credentials to save
+	id, _, _ = m.Start(ctx, tgt, &ICloudDrive{}, loginMethodAppleID, form(add))
+	if step, err = m.Step(ctx, id, tgt, map[string]string{"code": " 123 456 "}); err != nil || step.State != driver.LoginStateDone {
+		t.Fatalf("pushed code: %+v %v", step, err)
 	}
-
-	// save #2 with "sms" switches to text message
-	sms := d.Addition
-	sms.TwoFACode = "sms"
-	ds := newDriver(sms)
-	if err := ds.Init(ctx); err == nil || !strings.Contains(err.Error(), "sent by SMS") || mock.smsSent != 1 {
-		t.Fatalf("sms: got %v (sent=%d)", err, mock.smsSent)
+	result, err := m.Claim(id, tgt)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// ...and the SMS code completes the login
-	smsDone := ds.Addition
-	smsDone.TwoFACode = goodCode
-	if err := newDriver(smsDone).Init(ctx); err != nil {
-		t.Fatalf("sms code completion: %v", err)
+	saved := map[string]any{}
+	_ = json.Unmarshal(form(add), &saved)
+	for k, v := range result {
+		saved[k] = v
 	}
-
-	// save #2 with the right code
-	ok := d.Addition
-	ok.TwoFACode = goodCode
-	d = newDriver(ok)
+	raw, _ := json.Marshal(saved)
+	var signedIn Addition
+	_ = json.Unmarshal(raw, &signedIn)
+	if signedIn.TrustToken != trustToken || !strings.Contains(signedIn.Cookies, "X-APPLE-WEBAUTH-TOKEN=") || signedIn.Region != "" {
+		t.Fatalf("credentials not in result: %+v", result)
+	}
+	d := newDriver(signedIn)
 	if err := d.Init(ctx); err != nil {
-		t.Fatalf("2FA completion failed: %v", err)
+		t.Fatalf("init after sign-in: %v", err)
 	}
-	if d.TrustToken != trustToken || !strings.Contains(d.Cookies, "X-APPLE-WEBAUTH-TOKEN=") || d.AuthState != "" || d.TwoFACode != "" {
-		t.Fatalf("credentials not persisted: %+v", d.Addition)
+
+	// without a trust token and cookies, Init asks to sign in on the page
+	if err := newDriver(add).Init(ctx); !errors.Is(err, errSignInAgain) {
+		t.Fatalf("init without sign-in: %v", err)
 	}
 
 	// restart: saved cookies are reused without signing in
@@ -522,10 +533,13 @@ func TestDriverRegistered(t *testing.T) {
 	for _, it := range info.Additional {
 		fields[it.Name] = it
 	}
-	for _, name := range []string{"root_folder_id", "apple_id", "password", "region", "two_fa_code", "trust_token", "cookies", "auth_state"} {
+	for _, name := range []string{"root_folder_id", "apple_id", "password", "region", "trust_token", "cookies"} {
 		if _, ok := fields[name]; !ok {
 			t.Errorf("form field %q missing", name)
 		}
+	}
+	if len(info.Login) != 1 || info.Login[0].Name != loginMethodAppleID {
+		t.Errorf("login methods not registered: %+v", info.Login)
 	}
 	if fields["root_folder_id"].Default != rootDriveID || fields["region"].Type != "select" {
 		t.Errorf("unexpected field defaults: %+v", fields)

@@ -16,7 +16,10 @@ import (
 	"github.com/google/uuid"
 )
 
-var errNeed2FA = errors.New("two-factor authentication required")
+var (
+	errNeed2FA     = errors.New("two-factor authentication required")
+	errSignInAgain = errors.New("the iCloud sign-in expired: edit this storage and sign in with your Apple ID again")
+)
 
 // saveStorage persists refreshed credentials; replaced in tests.
 var saveStorage = op.MustSaveDriverStorage
@@ -47,94 +50,6 @@ func (d *ICloudDrive) passwordLogin(ctx context.Context) error {
 		s.AccountInfo = accountInfo{}
 	}
 	return errors.New("iCloud account domain changed repeatedly")
-}
-
-// start2FA triggers a code (push to trusted devices, or SMS when the account has no
-// trusted device), stores the pending session in AuthState and returns the message
-// shown as storage status.
-func (d *ICloudDrive) start2FA(ctx context.Context, smsIndex int) error {
-	s := d.sess
-	st, err := s.getAuthState(ctx)
-	if smsIndex == 0 && err == nil && st.NoTrustedDevices && len(st.TrustedPhoneNumbers) > 0 {
-		smsIndex = 1
-	}
-	if smsIndex > 0 {
-		if err != nil {
-			return fmt.Errorf("failed to get trusted phone numbers: %w", err)
-		}
-		if len(st.TrustedPhoneNumbers) == 0 {
-			return errors.New("no trusted phone numbers on this account")
-		}
-		if smsIndex > len(st.TrustedPhoneNumbers) {
-			smsIndex = 1
-		}
-		p := st.TrustedPhoneNumbers[smsIndex-1]
-		mode := p.PushMode
-		if mode == "" {
-			mode = "sms"
-		}
-		if err := s.requestSMS(ctx, p.ID, mode); err != nil {
-			return fmt.Errorf("failed to send SMS code: %w", err)
-		}
-		d.AuthState = s.savePending(p.ID, mode)
-		var phones []string
-		for i, ph := range st.TrustedPhoneNumbers {
-			phones = append(phones, fmt.Sprintf("sms:%d=%s", i+1, ph.NumberWithDialCode))
-		}
-		return fmt.Errorf("2FA: a code was sent by SMS to %s. Enter it in \"two_fa_code\" and save again (phones: %s)",
-			p.NumberWithDialCode, strings.Join(phones, ", "))
-	}
-	if err := s.requestPush(ctx); err != nil {
-		// pre iOS 26.4 devices get the push from sign-in anyway
-		d.AuthState = s.savePending(0, "")
-		return fmt.Errorf("2FA: could not request a push (%v). If no code appeared on your Apple device, enter \"sms\" in \"two_fa_code\" and save again", err)
-	}
-	d.AuthState = s.savePending(0, "")
-	return errors.New("2FA: a verification code was pushed to your trusted Apple devices. " +
-		"Enter the 6-digit code in \"two_fa_code\" and save again (or enter \"sms\" to get it by text message)")
-}
-
-// finish2FA validates the code entered by the user against the pending session.
-func (d *ICloudDrive) finish2FA(ctx context.Context, code string) error {
-	p, err := loadPending(d.AuthState)
-	if err != nil {
-		d.AuthState = ""
-		return err
-	}
-	s := d.sess
-	if err := s.restorePending(p); err != nil {
-		return err
-	}
-	s.TrustToken = d.TrustToken
-
-	lower := strings.ToLower(code)
-	if strings.HasPrefix(lower, "sms") {
-		idx := 1
-		if n, err := strconv.Atoi(strings.TrimLeft(lower[3:], ": ")); err == nil && n > 0 {
-			idx = n
-		}
-		return d.start2FA(ctx, idx)
-	}
-	code = strings.ReplaceAll(code, " ", "")
-	if p.PhoneID != 0 {
-		err = s.validateSMS(ctx, code, p.PhoneID, p.PhoneMode)
-	} else {
-		err = s.validate2FACode(ctx, code)
-	}
-	d.AuthState = ""
-	if errors.Is(err, errDomainChanged) {
-		// we hold a fresh trust token now, so signing in on the new domain skips 2FA
-		d.TrustToken = s.TrustToken
-		s.clearCookies()
-		err = d.passwordLogin(ctx)
-		if errors.Is(err, errNeed2FA) {
-			return d.start2FA(ctx, 0)
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("%w. Save again to get a new code", err)
-	}
-	return nil
 }
 
 // afterLogin finishes setup once the session has valid iCloud cookies.
@@ -174,7 +89,7 @@ func (d *ICloudDrive) reauth(ctx context.Context) error {
 		d.sess.clearCookies()
 		if err := d.passwordLogin(ctx); err != nil {
 			if errors.Is(err, errNeed2FA) {
-				return errors.New("iCloud trust token expired: edit this storage and save it to redo two-factor authentication")
+				return errSignInAgain
 			}
 			return err
 		}

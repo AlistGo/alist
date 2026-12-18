@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	stdpath "path"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,10 +36,8 @@ func (d *ICloudDrive) GetAddition() driver.Additional {
 	return &d.Addition
 }
 
-// Init logs in. Because Apple requires 2FA, the first save usually ends with an
-// error status asking for the code; the pending session is kept in AuthState and
-// the second save (with two_fa_code filled in) completes the login.
-// AList persists the Addition after Init, whether it succeeds or not.
+// Init reuses the saved cookies, or signs in again with the password and the
+// trust token. Two-factor sign-in happens on the storage page (login.go).
 func (d *ICloudDrive) Init(ctx context.Context) error {
 	if strings.TrimSpace(d.AppleID) == "" || d.Password == "" {
 		return errors.New("apple_id and password are required")
@@ -56,18 +53,6 @@ func (d *ICloudDrive) Init(ctx context.Context) error {
 		_ = d.sess.setDomain("iCloud.com.cn")
 	}
 
-	code := strings.TrimSpace(d.TwoFACode)
-	d.TwoFACode = ""
-
-	// second step of the 2FA dance
-	if code != "" && d.AuthState != "" {
-		if err := d.finish2FA(ctx, code); err != nil {
-			return err
-		}
-		return d.afterLogin(ctx)
-	}
-	d.AuthState = ""
-
 	// reuse saved cookies
 	if d.Cookies != "" {
 		d.sess.Cookies = parseCookies(d.Cookies)
@@ -81,14 +66,7 @@ func (d *ICloudDrive) Init(ctx context.Context) error {
 	// password (+ trust token) login
 	err := d.passwordLogin(ctx)
 	if errors.Is(err, errNeed2FA) {
-		smsIndex := 0
-		if l := strings.ToLower(code); strings.HasPrefix(l, "sms") {
-			smsIndex = 1
-			if n, e := strconv.Atoi(strings.TrimLeft(l[3:], ": ")); e == nil && n > 0 {
-				smsIndex = n
-			}
-		}
-		return d.start2FA(ctx, smsIndex)
+		return errSignInAgain
 	}
 	if err != nil {
 		return err
