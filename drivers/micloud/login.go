@@ -125,6 +125,7 @@ type authResult struct {
 	CaptchaURL                      string
 	NotificationURL                 string
 	Sign                            string `json:"_sign"`
+	Desc                            string `json:"desc"`
 	QS, Callback, ServiceParam, SID string
 	Data                            struct {
 		Status, VCodeLen, WT int
@@ -145,8 +146,7 @@ func (a *accountFlow) request(ctx context.Context, endpoint string, form url.Val
 		return result, errInvalidResponse
 	}
 	if req.URL.Host != "i.mi.com" {
-		req.AddCookie(&http.Cookie{Name: "deviceId", Value: a.credentials.DeviceID})
-		req.AddCookie(&http.Cookie{Name: "pass_ua", Value: "web"})
+		a.deviceCookies(req)
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		req.Header.Set("Origin", accountURL)
 		req.Header.Set("Referer", accountURL+"/")
@@ -187,6 +187,32 @@ func (a *accountFlow) request(ctx context.Context, endpoint string, form url.Val
 		}
 	}
 	return result, nil
+}
+
+// deviceCookies sends the device cookies. With a cookie jar (the SMS
+// sign-in keeps Xiaomi's cookies like a browser), they go in the jar once,
+// so a value Xiaomi sets later replaces them instead of being sent twice.
+func (a *accountFlow) deviceCookies(req *http.Request) {
+	cookies := []*http.Cookie{{Name: "deviceId", Value: a.credentials.DeviceID}, {Name: "pass_ua", Value: "web"}}
+	if a.client.Jar == nil {
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		return
+	}
+	have := map[string]bool{}
+	for _, c := range a.client.Jar.Cookies(req.URL) {
+		have[c.Name] = true
+	}
+	var add []*http.Cookie
+	for _, c := range cookies {
+		if !have[c.Name] {
+			add = append(add, c)
+		}
+	}
+	if len(add) > 0 {
+		a.client.Jar.SetCookies(req.URL, add)
+	}
 }
 
 // Challenge URLs can contain signed callbacks. Never include one in a
