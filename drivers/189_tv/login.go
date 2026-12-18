@@ -20,8 +20,7 @@ import (
 const (
 	loginMethodQR = "qr"
 
-	qrPollFailures = 3  // consecutive failed polls that end the sign-in
-	qrMaxCodes     = 10 // QR codes the provider may reject before the sign-in ends
+	qrPollFailures = 3 // consecutive failed polls that end the sign-in
 )
 
 // qrPollInterval is a variable so tests can poll faster.
@@ -41,7 +40,7 @@ func (d *Cloud189TV) StartLogin(ctx context.Context, method string, form json.Ra
 		return nil, err
 	}
 	pctx, cancel := context.WithCancel(context.Background())
-	f := &qrLogin{d: nd, link: link, codes: 1, cancel: cancel, done: make(chan struct{})}
+	f := &qrLogin{d: nd, link: link, cancel: cancel, done: make(chan struct{})}
 	f.step = scanStep(link)
 	go f.poll(pctx)
 	return f, nil
@@ -89,7 +88,6 @@ func scanStep(link string) driver.LoginStep {
 type qrLogin struct {
 	d      *Cloud189TV
 	link   string
-	codes  int
 	cancel context.CancelFunc
 	done   chan struct{}
 	once   sync.Once
@@ -131,21 +129,9 @@ func (f *qrLogin) poll(ctx context.Context) {
 		}
 		var apiErr *RespErr
 		if errors.As(err, &apiErr) && apiErr.errorCode() == "QrCodeRollLoginFail" {
-			// the provider dropped this QR code: show a new one
-			if f.codes >= qrMaxCodes {
-				f.set(driver.LoginStep{}, errors.New("the QR code expired, start the sign-in again"))
-				return
-			}
-			f.codes++
-			f.link, err = f.d.getQRCode(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				f.set(driver.LoginStep{}, err)
-				return
-			}
-			f.set(scanStep(f.link), nil)
+			// the answer until the code is scanned and confirmed: keep the QR
+			// code (the sign-in session ends it after a few minutes)
+			failures = 0
 			continue
 		}
 		if err != nil {
