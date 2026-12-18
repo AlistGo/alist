@@ -46,11 +46,11 @@ const (
 
 var (
 	// ErrQRInvalidCookie indicates Quark rejected the issued cookie for the target mount.
-	ErrQRInvalidCookie = errors.New("扫码凭证无法登录当前夸克存储，请重新扫码或手动填写 Cookie")
+	ErrQRInvalidCookie = errors.New("the scanned sign-in does not work for this Quark storage: scan again or enter the Cookie manually")
 	// ErrQRTooManySessions indicates the in-memory QR session table is full.
-	ErrQRTooManySessions = errors.New("夸克登录请求过多，请稍后再试")
+	ErrQRTooManySessions = errors.New("too many Quark sign-in requests, try again later")
 	// ErrQRNotAuthorized indicates the session does not exist, expired, or has not been confirmed yet.
-	ErrQRNotAuthorized = errors.New("夸克扫码尚未完成或已过期，请重新扫码")
+	ErrQRNotAuthorized = errors.New("Quark QR sign-in is not finished or has expired, scan again")
 )
 
 var quarkQRAuthCookieNames = []string{"__pus", "__puus", "__kp", "__kps", "__ktd", "__uid"}
@@ -93,18 +93,18 @@ func EncodeQRPNG(qrURL string) ([]byte, error) {
 // Start opens pan.quark.cn for the CSRF token and requests a fresh CAS QR token.
 func (c *QRClient) Start(ctx context.Context) (string, error) {
 	if _, _, err := quarkQRLoginRequest(ctx, c.HTTPClient, quarkQRHomeURL, nil, "", false); err != nil {
-		return "", fmt.Errorf("打开夸克首页失败：%w", err)
+		return "", fmt.Errorf("open the Quark home page: %w", err)
 	}
 	_, body, err := quarkQRLoginRequest(ctx, c.HTTPClient, quarkQRTokenURL, quarkCASQuery(), "", true)
 	if err != nil {
-		return "", fmt.Errorf("获取夸克二维码失败：%w", err)
+		return "", fmt.Errorf("get the Quark QR code: %w", err)
 	}
 	var result quarkCASResponse
 	if json.Unmarshal(body, &result) != nil {
-		return "", errors.New("夸克二维码接口返回了无法识别的数据")
+		return "", errors.New("unrecognized response from the Quark QR code API")
 	}
 	if result.Status != 2000000 || result.Data.Members.Token == "" {
-		return "", fmt.Errorf("夸克二维码申请失败（状态 %d）", result.Status)
+		return "", fmt.Errorf("Quark QR code request failed (status %d)", result.Status)
 	}
 	c.token = result.Data.Members.Token
 	c.retriedPollStatus = false
@@ -121,13 +121,13 @@ func (c *QRClient) Start(ctx context.Context) (string, error) {
 // Poll checks the QR scan status and, once confirmed, exchanges the single-use ticket for Quark cookies.
 func (c *QRClient) Poll(ctx context.Context) (status, cookieStr string, err error) {
 	if c.token == "" {
-		return "", "", errors.New("夸克扫码会话已结束，请刷新二维码")
+		return "", "", errors.New("the Quark QR session has ended, refresh the QR code")
 	}
 	query := quarkCASQuery()
 	query.Set("token", c.token)
 	resp, body, err := quarkQRLoginRequest(ctx, c.HTTPClient, quarkQRTicketURL, query, "", true)
 	if err != nil {
-		err = fmt.Errorf("查询夸克登录状态失败：%w", err)
+		err = fmt.Errorf("check the Quark sign-in status: %w", err)
 		if resp == nil || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			return "waiting", "", err
 		}
@@ -135,7 +135,7 @@ func (c *QRClient) Poll(ctx context.Context) (status, cookieStr string, err erro
 	}
 	var result quarkCASResponse
 	if json.Unmarshal(body, &result) != nil {
-		return "", "", errors.New("夸克登录查询返回了无法识别的数据")
+		return "", "", errors.New("unrecognized response from the Quark sign-in status API")
 	}
 	switch result.Status {
 	case 50004001:
@@ -147,13 +147,13 @@ func (c *QRClient) Poll(ctx context.Context) (status, cookieStr string, err erro
 	case 50001:
 		if !c.retriedPollStatus {
 			c.retriedPollStatus = true
-			return "waiting", "", errors.New("夸克登录服务暂时不可用")
+			return "waiting", "", errors.New("the Quark sign-in service is temporarily unavailable")
 		}
 	case 2000000:
 		// A service ticket can be exchanged once. Stop polling before using it.
 		c.token = ""
 		if result.Data.Members.Ticket == "" {
-			return "", "", errors.New("夸克登录查询未返回登录票据，请刷新二维码")
+			return "", "", errors.New("the Quark sign-in status has no ticket, refresh the QR code")
 		}
 		cookieStr, err := c.exchange(ctx, result.Data.Members.Ticket)
 		if err != nil {
@@ -161,7 +161,7 @@ func (c *QRClient) Poll(ctx context.Context) (status, cookieStr string, err erro
 		}
 		return "authorized", cookieStr, nil
 	}
-	return "", "", fmt.Errorf("夸克登录查询失败（状态 %d）", result.Status)
+	return "", "", fmt.Errorf("Quark sign-in status check failed (status %d)", result.Status)
 }
 
 func (c *QRClient) exchange(ctx context.Context, ticket string) (string, error) {
@@ -186,26 +186,26 @@ func (c *QRClient) exchange(ctx context.Context, ticket string) (string, error) 
 		"lw": {"scan"},
 	}, ctoken, true)
 	if err != nil {
-		return "", fmt.Errorf("获取夸克登录凭证失败，请刷新二维码：%w", err)
+		return "", fmt.Errorf("get the Quark sign-in credentials, refresh the QR code: %w", err)
 	}
 	var result struct {
 		Success bool   `json:"success"`
 		Code    string `json:"code"`
 	}
 	if json.Unmarshal(body, &result) != nil {
-		return "", errors.New("夸克登录凭证响应无效，请刷新二维码")
+		return "", errors.New("invalid Quark credentials response, refresh the QR code")
 	}
 	if !result.Success {
 		if result.Code == "AUTH_ERROR:50051" {
-			return "", errors.New("夸克登录票据已失效，请刷新二维码")
+			return "", errors.New("the Quark sign-in ticket expired, refresh the QR code")
 		}
-		return "", errors.New("夸克拒绝签发登录凭证，请刷新二维码")
+		return "", errors.New("Quark refused to issue credentials, refresh the QR code")
 	}
 	auth := make(map[string]string, len(quarkQRAuthCookieNames))
 	collectQuarkQRAuthCookies(auth, c.HTTPClient.Jar.Cookies(accountURL))
 	if auth["__puus"] == "" {
 		if auth["__pus"] == "" {
-			return "", errors.New("扫码已确认，但夸克账号接口没有返回登录 Cookie")
+			return "", errors.New("the scan was confirmed, but the Quark account API returned no sign-in Cookie")
 		}
 		if err := c.completeQuarkQRCookies(ctx, auth); err != nil {
 			return "", err
@@ -269,7 +269,7 @@ func (c *QRClient) completeQuarkQRCookies(ctx context.Context, auth map[string]s
 			return nil
 		}
 	}
-	return errors.New("扫码已确认，但夸克网盘接口没有补发登录凭证，请重新扫码")
+	return errors.New("the scan was confirmed, but the Quark drive API issued no credentials, scan again")
 }
 
 // CheckMount validates that the issued Quark cookie can list the requested root folder.
@@ -311,17 +311,17 @@ func (c *QRClient) CheckMount(ctx context.Context, cookieStr, rootID string) err
 		return ErrQRInvalidCookie
 	}
 	if err != nil {
-		return fmt.Errorf("验证夸克目录失败：%w", err)
+		return fmt.Errorf("check the Quark folder: %w", err)
 	}
 	if decodeErr != nil {
-		return errors.New("夸克目录接口返回了无法识别的数据")
+		return errors.New("unrecognized response from the Quark folder API")
 	}
 	if result.Status != http.StatusOK || result.Code == nil || *result.Code != 0 || result.Data.List == nil {
-		return errors.New("夸克未返回有效的目录列表，请检查根目录 ID 和访问权限")
+		return errors.New("Quark returned no valid folder list, check the root folder ID and access rights")
 	}
 	for _, file := range result.Data.List {
 		if file.ID == "" {
-			return errors.New("夸克目录接口返回了缺少文件 ID 的条目")
+			return errors.New("the Quark folder API returned an entry without a file ID")
 		}
 	}
 	return nil
@@ -354,7 +354,7 @@ func getQuarkQRResponse(ctx context.Context, client *http.Client, endpoint strin
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, nil, errors.New("无法创建夸克请求")
+		return nil, nil, errors.New("cannot build the Quark request")
 	}
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	for name, value := range headers {
@@ -366,12 +366,12 @@ func getQuarkQRResponse(ctx context.Context, client *http.Client, endpoint strin
 			return nil, nil, ctx.Err()
 		}
 		// Transport errors can include the request URL with the token or ticket.
-		return nil, nil, errors.New("无法连接夸克服务")
+		return nil, nil, errors.New("cannot reach the Quark service")
 	}
 	defer resp.Body.Close()
 	var statusErr error
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		statusErr = fmt.Errorf("夸克服务返回 HTTP %d", resp.StatusCode)
+		statusErr = fmt.Errorf("Quark returned HTTP %d", resp.StatusCode)
 	}
 	if !readBody || resp.StatusCode == http.StatusUnauthorized {
 		return resp, nil, statusErr
@@ -381,7 +381,7 @@ func getQuarkQRResponse(ctx context.Context, client *http.Client, endpoint strin
 		if ctx.Err() != nil {
 			return resp, nil, ctx.Err()
 		}
-		return resp, nil, errors.New("读取夸克响应失败")
+		return resp, nil, errors.New("read the Quark response")
 	}
 	return resp, body, statusErr
 }
@@ -483,7 +483,7 @@ func (m *QRSessionManager) Start(ctx context.Context) (*QRStartResult, error) {
 	qrPNG, err := EncodeQRPNG(qrURL)
 	if err != nil {
 		m.Remove(id)
-		return nil, errors.New("无法生成夸克登录二维码")
+		return nil, errors.New("cannot generate the Quark sign-in QR code")
 	}
 
 	m.mu.Lock()

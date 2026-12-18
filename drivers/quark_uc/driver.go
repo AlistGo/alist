@@ -121,7 +121,7 @@ func (d *QuarkOrUC) initWithQRLogin(ctx context.Context) error {
 	}
 	qrPNG, err := EncodeQRPNG(qrURL)
 	if err != nil {
-		return errors.New("无法生成夸克登录二维码")
+		return errors.New("cannot generate the Quark sign-in QR code")
 	}
 
 	pollCtx, cancel := context.WithTimeout(context.Background(), QRDuration)
@@ -135,7 +135,7 @@ func (d *QuarkOrUC) initWithQRLogin(ctx context.Context) error {
 	go d.runQRPollLoop(pollCtx, cancel, client)
 
 	return fmt.Errorf(
-		`请使用夸克 App 扫码登录（扫码确认后自动生效）：<br/><img src="data:image/png;base64,%s" style="width:200px;height:200px;background:#fff;padding:8px;border-radius:8px;margin-top:6px;"/>`,
+		`Scan with the Quark app to sign in (applied automatically once confirmed):<br/><img src="data:image/png;base64,%s" style="width:200px;height:200px;background:#fff;padding:8px;border-radius:8px;margin-top:6px;"/>`,
 		base64.StdEncoding.EncodeToString(qrPNG),
 	)
 }
@@ -153,7 +153,7 @@ func (d *QuarkOrUC) runQRPollLoop(ctx context.Context, cancel context.CancelFunc
 		select {
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				d.Storage.SetStatus("夸克扫码登录已过期，请点击编辑后直接保存以刷新二维码")
+				d.Storage.SetStatus("Quark QR sign-in expired: edit the storage and save it to get a new QR code")
 				op.MustSaveDriverStorage(d)
 			}
 			return
@@ -173,7 +173,7 @@ func (d *QuarkOrUC) runQRPollLoop(ctx context.Context, cancel context.CancelFunc
 			case "waiting":
 				continue
 			case "expired":
-				d.Storage.SetStatus("夸克扫码登录已过期，请点击编辑后直接保存以刷新二维码")
+				d.Storage.SetStatus("Quark QR sign-in expired: edit the storage and save it to get a new QR code")
 				op.MustSaveDriverStorage(d)
 				return
 			case "authorized":

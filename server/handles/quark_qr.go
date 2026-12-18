@@ -37,7 +37,7 @@ func PollQuarkQRLogin(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.SessionID) == "" {
-		common.ErrorStrResp(c, "缺少夸克扫码会话", http.StatusBadRequest)
+		common.ErrorStrResp(c, "missing Quark QR session", http.StatusBadRequest)
 		return
 	}
 	status, retryable, err := quarkQRManager.Poll(c.Request.Context(), strings.TrimSpace(req.SessionID))
@@ -59,13 +59,13 @@ func applyQuarkQRSessionToStorage(c *gin.Context, storage *model.Storage, sessio
 		return true
 	}
 	if storage.Driver != "Quark" {
-		common.ErrorStrResp(c, "该扫码会话仅用于夸克网盘驱动", http.StatusBadRequest)
+		common.ErrorStrResp(c, "this QR session can only be used with the Quark driver", http.StatusBadRequest)
 		return false
 	}
 	addition := make(map[string]any)
 	if strings.TrimSpace(storage.Addition) != "" {
 		if err := json.Unmarshal([]byte(storage.Addition), &addition); err != nil {
-			common.ErrorStrResp(c, "夸克存储参数格式无效", http.StatusBadRequest)
+			common.ErrorStrResp(c, "invalid Quark storage settings", http.StatusBadRequest)
 			return false
 		}
 	}

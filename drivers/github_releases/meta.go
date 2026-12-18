@@ -8,7 +8,7 @@ import (
 type Addition struct {
 	driver.RootID
 	RepoStructure      string `json:"repo_structure" type:"text" required:"true" default:"alistGo/alist" help:"structure:[path:]org/repo"`
-	ShowReadme         bool   `json:"show_readme" type:"bool" default:"true" help:"show README、LICENSE file"`
+	ShowReadme         bool   `json:"show_readme" type:"bool" default:"true" help:"show the README and LICENSE files"`
 	Token              string `json:"token" type:"string" required:"false" help:"GitHub token, if you want to access private repositories or increase the rate limit"`
 	ShowAllVersion     bool   `json:"show_all_version" type:"bool" default:"false" help:"show all versions"`
 	ConcurrentRequests bool   `json:"concurrent_requests" type:"bool" default:"false" help:"To concurrently request the GitHub API, you must enter a GitHub token"`

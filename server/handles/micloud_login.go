@@ -56,11 +56,11 @@ func readCloudRequest(c *gin.Context) (cloudLoginRequest, bool) {
 	var req cloudLoginRequest
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
 	if c.GetString("device_key") == "" {
-		common.ErrorStrResp(c, "请重新登录 AList", http.StatusUnauthorized)
+		common.ErrorStrResp(c, "sign in to AList again", http.StatusUnauthorized)
 		return req, false
 	}
 	if c.ShouldBindJSON(&req) != nil {
-		common.ErrorStrResp(c, "无效的网盘登录请求", http.StatusBadRequest)
+		common.ErrorStrResp(c, "invalid storage sign-in request", http.StatusBadRequest)
 		return req, false
 	}
 	return req, true
@@ -150,12 +150,12 @@ func StartCloudLogin(c *gin.Context) {
 	}
 	owner := c.GetString("device_key")
 	if req.Driver != "MiCloud" || (req.Method != "qr" && req.Method != "sms") {
-		common.ErrorStrResp(c, "此网盘不支持该登录方式", http.StatusBadRequest)
+		common.ErrorStrResp(c, "this storage does not support that sign-in method", http.StatusBadRequest)
 		return
 	}
 	s, waitCtx := newCloudSession(owner, req)
 	if s == nil {
-		common.ErrorStrResp(c, "登录会话过多，请稍后再试", http.StatusTooManyRequests)
+		common.ErrorStrResp(c, "too many sign-in sessions, try again later", http.StatusTooManyRequests)
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
@@ -173,11 +173,11 @@ func StartCloudLogin(c *gin.Context) {
 	case "sms":
 		phone := strings.TrimSpace(req.Phone)
 		if len(phone) != 11 || phone[0] != '1' || phone[1] < '3' || strings.Trim(phone, "0123456789") != "" {
-			status, err = http.StatusBadRequest, errors.New("请输入 11 位中国大陆手机号")
+			status, err = http.StatusBadRequest, errors.New("enter an 11-digit mainland China mobile number")
 			break
 		}
 		if !allowCloudSMS(phone, owner, c.ClientIP(), 0) {
-			status, err = http.StatusTooManyRequests, errors.New("请稍后再获取验证码")
+			status, err = http.StatusTooManyRequests, errors.New("wait a moment before requesting another code")
 			break
 		}
 		sms, err = micloud.StartSMSLogin(ctx, phone)
@@ -225,7 +225,7 @@ func VerifyCloudSMS(c *gin.Context) {
 	}
 	s, sms := claimCloudChallenge(req.SessionID, c.GetString("device_key"))
 	if s == nil {
-		common.ErrorStrResp(c, "短信登录已失效，请重新获取验证码", http.StatusConflict)
+		common.ErrorStrResp(c, "the SMS sign-in expired, request a new code", http.StatusConflict)
 		return
 	}
 	ctx, stop := context.WithTimeout(c.Request.Context(), 25*time.Second)

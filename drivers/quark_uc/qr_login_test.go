@@ -172,7 +172,7 @@ func TestQRClientCompletesWebCredentialsAfterExchange(t *testing.T) {
 				t.Fatalf("unexpected exchange/follow-up counts: %d/%d/%d", exchanges, configCalls, webCalls)
 			}
 			if tc.refreshURL == "" {
-				if state != "" || ck != "" || err == nil || !strings.Contains(err.Error(), "网盘接口没有补发") {
+				if state != "" || ck != "" || err == nil || !strings.Contains(err.Error(), "drive API issued no credentials") {
 					t.Fatalf("unexpected missing session cookie result: %q %q %v", state, ck, err)
 				}
 				return
