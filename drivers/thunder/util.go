@@ -4,7 +4,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -154,7 +154,7 @@ func (c *Common) refreshCaptchaToken(action string, metas map[string]string) err
 	}
 
 	if resp.Url != "" {
-		return fmt.Errorf(`need verify: <a target="_blank" href="%s">Click Here</a>`, resp.Url)
+		return &captchaRequiredError{URL: resp.Url, CaptchaToken: resp.CaptchaToken}
 	}
 
 	if resp.CaptchaToken == "" {
@@ -203,40 +203,21 @@ func (c *Common) Request(url, method string, callback base.ReqCallback, resp int
 	return res.Body(), nil
 }
 
-// 获取验证所需内容
+// getReviewData reads the review a password sign-in asks for: the page the
+// account owner verifies on and the credit key that signs in once it is done.
 func (c *Common) getReviewData(res *resty.Response) error {
 	var reviewResp LoginReviewResp
-	var reviewData ReviewData
-
 	if err := utils.Json.Unmarshal(res.Body(), &reviewResp); err != nil {
 		return err
 	}
-
-	deviceSign := generateDeviceSign(c.DeviceID, c.PackageName)
-
-	reviewData = ReviewData{
-		Creditkey:  reviewResp.Creditkey,
-		Reviewurl:  reviewResp.Reviewurl + "&deviceid=" + deviceSign,
-		Deviceid:   deviceSign,
-		Devicesign: deviceSign,
+	if reviewResp.Reviewurl == "" {
+		return errors.New("Xunlei asked for a verification but sent no verification page")
 	}
-
-	// 将reviewData转为JSON字符串
-	reviewDataJSON, _ := json.MarshalIndent(reviewData, "", "  ")
-	//reviewDataJSON, _ := json.Marshal(reviewData)
-
-	return fmt.Errorf(`
-<div style="font-family: Arial, sans-serif; padding: 15px; border-radius: 5px; border: 1px solid #e0e0e0;>
-    <h3 style="color: #d9534f; margin-top: 0;">
-        <span style="font-size: 16px;">🔒 本次登录需要验证</span><br>
-        <span style="font-size: 14px; font-weight: normal; color: #666;">This login requires verification</span>
-    </h3>
-    <p style="font-size: 14px; margin-bottom: 15px;">下面是验证所需要的数据，具体使用方法请参照对应的驱动文档<br>
-    <span style="color: #666; font-size: 13px;">Below are the relevant verification data. For specific usage methods, please refer to the corresponding driver documentation.</span></p>
-    <div style="border: 1px solid #ddd; border-radius: 4px; padding: 10px; overflow-x: auto; font-family: 'Courier New', monospace; font-size: 13px;">
-        <pre style="margin: 0; white-space: pre-wrap;"><code>%s</code></pre>
-    </div>
-</div>`, string(reviewDataJSON))
+	deviceSign := generateDeviceSign(c.DeviceID, c.PackageName)
+	return &reviewRequiredError{
+		CreditKey: reviewResp.Creditkey,
+		URL:       reviewResp.Reviewurl + "&deviceid=" + deviceSign,
+	}
 }
 
 // 计算文件Gcid

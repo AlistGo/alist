@@ -27,19 +27,19 @@ const (
 )
 
 var (
-	ErrQRExpired       = errors.New("Xiaomi sign-in QR code expired, generate a new one")
-	ErrQRCanceled      = errors.New("Xiaomi QR sign-in canceled")
-	errInvalidSession  = errors.New("Xiaomi Cloud sign-in is no longer valid, sign in again")
+	ErrQRExpired       = errors.New("the Xiaomi QR code expired, start the sign-in again")
+	ErrQRCanceled      = errors.New("the sign-in was canceled on the phone, start the sign-in again")
+	errInvalidSession  = errors.New("the Xiaomi Cloud sign-in is no longer valid: edit the storage and sign in again")
 	errVerification    = errors.New("the Xiaomi account needs extra verification: complete it on Xiaomi's website, then sign in again")
 	errDriveDenied     = errors.New("signed in to the Xiaomi account, but Xiaomi Cloud denied file access: open the cloud drive on i.mi.com, complete the security check, then sign in again")
-	errLoginRejected   = errors.New("the Xiaomi account rejected the saved credentials (70016): sign in again by QR code or SMS in the storage settings")
+	errLoginRejected   = errors.New("the Xiaomi account rejected the saved credentials (70016): edit the storage and sign in again with a QR code or SMS")
 	errInvalidResponse = errors.New("unexpected response from Xiaomi Cloud")
 	errTransport       = errors.New("cannot reach Xiaomi Cloud, try again later")
 )
 
 type Credentials struct {
-	UserID            string `json:"user_id" help:"Sign in with a QR code or SMS, or enter the Xiaomi account ID and pass token."`
-	PassToken         string `json:"pass_token" type:"text" help:"Private long-lived Xiaomi login token. Leave blank when using QR or SMS sign-in."`
+	UserID            string `json:"user_id" help:"Filled in when you sign in with a QR code or SMS on this page. You can also enter the Xiaomi account ID and pass token yourself."`
+	PassToken         string `json:"pass_token" type:"text" help:"Private long-lived Xiaomi sign-in token, filled in by the QR code or SMS sign-in. Leave it blank when you sign in on this page."`
 	ServiceToken      string `json:"service_token" ignore:"true"`
 	ServiceSLH        string `json:"service_slh,omitempty" ignore:"true"`
 	ServicePH         string `json:"service_ph,omitempty" ignore:"true"`

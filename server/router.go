@@ -162,22 +162,11 @@ func admin(g *gin.RouterGroup) {
 	storage.POST("/enable", handles.EnableStorage)
 	storage.POST("/disable", handles.DisableStorage)
 	storage.POST("/load_all", handles.LoadAllStorages)
-	storage.POST("/quark_qr/start", handles.StartQuarkQRLogin)
-	storage.POST("/quark_qr/poll", handles.PollQuarkQRLogin)
-	storage.POST("/wps_qr/start", handles.StartWPSQRLogin)
-	storage.POST("/wps_qr/poll", handles.PollWPSQRLogin)
-	storage.POST("/wps_qr/cancel", handles.CancelWPSQRLogin)
 
 	login := storage.Group("/login")
 	login.POST("/start", handles.StartStorageLogin)
 	login.POST("/step", handles.StepStorageLogin)
 	login.POST("/cancel", handles.CancelStorageLogin)
-
-	cloud := storage.Group("/cloud_login")
-	cloud.POST("/start", handles.StartCloudLogin)
-	cloud.POST("/poll", handles.PollCloudLogin)
-	cloud.POST("/verify", handles.VerifyCloudSMS)
-	cloud.POST("/cancel", handles.CancelCloudLogin)
 
 	driver := g.Group("/driver")
 	driver.GET("/list", handles.ListDriverInfo)

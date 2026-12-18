@@ -42,38 +42,13 @@ func (x *Thunder) GetAddition() driver.Additional {
 func (x *Thunder) Init(ctx context.Context) (err error) {
 	// 初始化所需参数
 	if x.XunLeiCommon == nil {
+		common := newThunderCommon(x.Addition.DeviceID)
+		common.refreshCTokenCk = func(token string) {
+			x.CaptchaToken = token
+			op.MustSaveDriverStorage(x)
+		}
 		x.XunLeiCommon = &XunLeiCommon{
-			Common: &Common{
-				client: base.NewRestyClient(),
-				Algorithms: []string{
-					"9uJNVj/wLmdwKrJaVj/omlQ",
-					"Oz64Lp0GigmChHMf/6TNfxx7O9PyopcczMsnf",
-					"Eb+L7Ce+Ej48u",
-					"jKY0",
-					"ASr0zCl6v8W4aidjPK5KHd1Lq3t+vBFf41dqv5+fnOd",
-					"wQlozdg6r1qxh0eRmt3QgNXOvSZO6q/GXK",
-					"gmirk+ciAvIgA/cxUUCema47jr/YToixTT+Q6O",
-					"5IiCoM9B1/788ntB",
-					"P07JH0h6qoM6TSUAK2aL9T5s2QBVeY9JWvalf",
-					"+oK0AN",
-				},
-				DeviceID: func() string {
-					if len(x.DeviceID) != 32 {
-						return utils.GetMD5EncodeStr(x.DeviceID)
-					}
-					return x.DeviceID
-				}(),
-				ClientID:          "Xp6vsxz_7IYVw2BB",
-				ClientSecret:      "Xp6vsy4tN9toTVdMSpomVdXpRmES",
-				ClientVersion:     "8.31.0.9726",
-				PackageName:       "com.xunlei.downloadprovider",
-				UserAgent:         "ANDROID-com.xunlei.downloadprovider/8.31.0.9726 netWorkType/5G appid/40 deviceName/Xiaomi_M2004j7ac deviceModel/M2004J7AC OSVersion/12 protocolVersion/301 platformVersion/10 sdkVersion/512000 Oauth2Client/0.9 (Linux 4_14_186-perf-gddfs8vbb238b) (JAVA 0)",
-				DownloadUserAgent: "Dalvik/2.1.0 (Linux; U; Android 12; M2004J7AC Build/SP1A.210812.016)",
-				refreshCTokenCk: func(token string) {
-					x.CaptchaToken = token
-					op.MustSaveDriverStorage(x)
-				},
-			},
+			Common: common,
 			refreshTokenFunc: func() error {
 				// 通过RefreshToken刷新
 				token, err := x.XunLeiCommon.RefreshToken(x.TokenResp.RefreshToken)
@@ -81,16 +56,15 @@ func (x *Thunder) Init(ctx context.Context) (err error) {
 					// 重新登录
 					token, err = x.Login(x.Username, x.Password)
 					if err != nil {
-						x.GetStorage().SetStatus(fmt.Sprintf("%+v", err.Error()))
-					} else {
-						// 登录成功，清空已消费的信任密钥
-						x.Addition.CreditKey = ""
+						x.GetStorage().SetStatus(err.Error())
 					}
 				}
 				if token != nil {
 					x.SetTokenResp(token)
-					// 持久化最新的 refresh token，避免重启后重新登录
-					x.Addition.RefreshToken = token.RefreshToken
+					// keep the saved refresh token when the server does not rotate it
+					if token.RefreshToken != "" {
+						x.Addition.RefreshToken = token.RefreshToken
+					}
 				}
 				op.MustSaveDriverStorage(x)
 				return err
@@ -102,10 +76,6 @@ func (x *Thunder) Init(ctx context.Context) (err error) {
 	ctoekn := strings.TrimSpace(x.CaptchaToken)
 	if ctoekn != "" {
 		x.SetCaptchaToken(ctoekn)
-	}
-
-	if x.Addition.CreditKey != "" {
-		x.SetCreditKey(x.Addition.CreditKey)
 	}
 
 	if x.Addition.DeviceID != "" {
@@ -128,8 +98,6 @@ func (x *Thunder) Init(ctx context.Context) (err error) {
 				if token.RefreshToken != "" {
 					x.Addition.RefreshToken = token.RefreshToken
 				}
-				// 清空已消费的信任密钥并落库
-				x.Addition.CreditKey = ""
 				op.MustSaveDriverStorage(x)
 				log.Infof("thunder: session restored via refresh token for %s", x.MountPath)
 				return nil
@@ -148,8 +116,6 @@ func (x *Thunder) Init(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		// 清空已消费的信任密钥并落库
-		x.Addition.CreditKey = ""
 		x.SetTokenResp(token)
 		x.Addition.RefreshToken = token.RefreshToken
 		op.MustSaveDriverStorage(x)
@@ -183,52 +149,16 @@ func (x *ThunderExpert) Init(ctx context.Context) (err error) {
 	identity := x.GetIdentity()
 	if identity != x.identity || !x.IsLogin() {
 		x.identity = identity
-		x.XunLeiCommon = &XunLeiCommon{
-			Common: &Common{
-				client: base.NewRestyClient(),
-
-				DeviceID: func() string {
-					if len(x.DeviceID) != 32 {
-						return utils.GetMD5EncodeStr(x.DeviceID)
-					}
-					return x.DeviceID
-				}(),
-				ClientID:          x.ClientID,
-				ClientSecret:      x.ClientSecret,
-				ClientVersion:     x.ClientVersion,
-				PackageName:       x.PackageName,
-				UserAgent:         x.UserAgent,
-				DownloadUserAgent: x.DownloadUserAgent,
-				UseVideoUrl:       x.UseVideoUrl,
-
-				refreshCTokenCk: func(token string) {
-					x.CaptchaToken = token
-					op.MustSaveDriverStorage(x)
-				},
-			},
-		}
-
-		if x.CaptchaToken != "" {
-			x.SetCaptchaToken(x.CaptchaToken)
-		}
-
-		if x.ExpertAddition.CreditKey != "" {
-			x.SetCreditKey(x.ExpertAddition.CreditKey)
-		}
-
-		if x.ExpertAddition.DeviceID != "" {
-			x.Common.DeviceID = x.ExpertAddition.DeviceID
-		} else {
-			x.ExpertAddition.DeviceID = x.Common.DeviceID
+		common := x.ExpertAddition.newCommon()
+		common.refreshCTokenCk = func(token string) {
+			x.CaptchaToken = token
 			op.MustSaveDriverStorage(x)
 		}
+		x.XunLeiCommon = &XunLeiCommon{Common: common}
 
-		// 签名方法
-		if x.SignType == "captcha_sign" {
-			x.Common.Timestamp = x.Timestamp
-			x.Common.CaptchaSign = x.CaptchaSign
-		} else {
-			x.Common.Algorithms = strings.Split(x.Algorithms, ",")
+		if x.ExpertAddition.DeviceID == "" {
+			x.ExpertAddition.DeviceID = x.Common.DeviceID
+			op.MustSaveDriverStorage(x)
 		}
 
 		// 登录方式
@@ -236,7 +166,7 @@ func (x *ThunderExpert) Init(ctx context.Context) (err error) {
 			// 通过RefreshToken登录
 			token, err := x.XunLeiCommon.RefreshToken(x.ExpertAddition.RefreshToken)
 			if err != nil {
-				return err
+				return refreshTokenExpired(err)
 			}
 			x.SetTokenResp(token)
 
@@ -244,7 +174,8 @@ func (x *ThunderExpert) Init(ctx context.Context) (err error) {
 			x.SetRefreshTokenFunc(func() error {
 				token, err := x.XunLeiCommon.RefreshToken(x.TokenResp.RefreshToken)
 				if err != nil {
-					x.GetStorage().SetStatus(fmt.Sprintf("%+v", err.Error()))
+					err = refreshTokenExpired(err)
+					x.GetStorage().SetStatus(err.Error())
 				}
 				x.SetTokenResp(token)
 				op.MustSaveDriverStorage(x)
@@ -256,18 +187,14 @@ func (x *ThunderExpert) Init(ctx context.Context) (err error) {
 			if err != nil {
 				return err
 			}
-			// 清空 信任密钥
-			x.ExpertAddition.CreditKey = ""
 			x.SetTokenResp(token)
 			x.SetRefreshTokenFunc(func() error {
 				token, err := x.XunLeiCommon.RefreshToken(x.TokenResp.RefreshToken)
 				if err != nil {
 					token, err = x.Login(x.Username, x.Password)
 					if err != nil {
-						x.GetStorage().SetStatus(fmt.Sprintf("%+v", err.Error()))
+						x.GetStorage().SetStatus(err.Error())
 					}
-					// 清空 信任密钥
-					x.ExpertAddition.CreditKey = ""
 				}
 				x.SetTokenResp(token)
 				op.MustSaveDriverStorage(x)

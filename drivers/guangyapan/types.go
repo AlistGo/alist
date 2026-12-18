@@ -23,6 +23,7 @@ type verificationResp struct {
 type captchaInitResp struct {
 	CaptchaToken string `json:"captcha_token"`
 	ExpiresIn    int64  `json:"expires_in"`
+	URL          string `json:"url"` // verification page to complete before the token is accepted
 	Error        string `json:"error"`
 	ErrorCode    int    `json:"error_code"`
 	ErrorDesc    string `json:"error_description"`

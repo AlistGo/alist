@@ -94,18 +94,35 @@ func StartSMSLogin(ctx context.Context, phone string) (*SMSLogin, error) {
 }
 
 func (s *SMSLogin) Verify(ctx context.Context, code string) (Credentials, error) {
-	if !smsCode.MatchString(code) || len(code) != s.CodeLength || s.used.Swap(true) {
+	if !s.validCode(code) || s.used.Swap(true) {
 		return Credentials{}, errSMS
 	}
+	if err := s.checkCode(ctx, code); err != nil {
+		return Credentials{}, err
+	}
+	return s.signIn(ctx, code)
+}
+
+func (s *SMSLogin) validCode(code string) bool {
+	return smsCode.MatchString(code) && len(code) == s.CodeLength
+}
+
+// checkCode asks Xiaomi whether the code is right. It does not sign in.
+func (s *SMSLogin) checkCode(ctx context.Context, code string) error {
 	check, err := s.request(ctx, accountURL+"/pass/phoneInfo", url.Values{
 		"sid": {"i.mi.com"}, "user": {s.phone}, "ticket": {code}, "policyName": {"miaccount"},
 	}, "")
 	if err != nil {
-		return Credentials{}, err
+		return err
 	}
 	if *check.Code != 0 || check.Data.Status != 2 {
-		return Credentials{}, errSMS
+		return errSMS
 	}
+	return nil
+}
+
+// signIn exchanges a checked code for the account and cloud credentials.
+func (s *SMSLogin) signIn(ctx context.Context, code string) (Credentials, error) {
 	params := s.params
 	params.Set("user", s.phone)
 	params.Set("ticket", code)

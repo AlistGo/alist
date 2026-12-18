@@ -2,8 +2,6 @@ package quark
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,11 +11,9 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	qrcode "github.com/skip2/go-qrcode"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -38,19 +34,11 @@ const (
 	QRDuration = 180 * time.Second
 	// QRPollDelay is the minimum interval between consecutive upstream status polls.
 	QRPollDelay = 2 * time.Second
-	// QRSaveWindow is how long an authorized session stays ready before being saved.
-	QRSaveWindow = 5 * time.Minute
-	// QRMaxSessions bounds concurrent in-memory Quark QR login sessions.
-	QRMaxSessions = 16
 )
 
 var (
 	// ErrQRInvalidCookie indicates Quark rejected the issued cookie for the target mount.
 	ErrQRInvalidCookie = errors.New("the scanned sign-in does not work for this Quark storage: scan again or enter the Cookie manually")
-	// ErrQRTooManySessions indicates the in-memory QR session table is full.
-	ErrQRTooManySessions = errors.New("too many Quark sign-in requests, try again later")
-	// ErrQRNotAuthorized indicates the session does not exist, expired, or has not been confirmed yet.
-	ErrQRNotAuthorized = errors.New("Quark QR sign-in is not finished or has expired, scan again")
 )
 
 var quarkQRAuthCookieNames = []string{"__pus", "__puus", "__kp", "__kps", "__ktd", "__uid"}
@@ -83,11 +71,6 @@ func NewQRClient() *QRClient {
 			return http.ErrUseLastResponse
 		},
 	}}
-}
-
-// EncodeQRPNG encodes a Quark QR login URL into a 320px PNG image.
-func EncodeQRPNG(qrURL string) ([]byte, error) {
-	return qrcode.Encode(qrURL, qrcode.Medium, 320)
 }
 
 // Start opens pan.quark.cn for the CSRF token and requests a fresh CAS QR token.
@@ -384,191 +367,4 @@ func getQuarkQRResponse(ctx context.Context, client *http.Client, endpoint strin
 		return resp, nil, errors.New("read the Quark response")
 	}
 	return resp, body, statusErr
-}
-
-// QRStartResult is returned when a new Quark QR login session is created.
-type QRStartResult struct {
-	SessionID string `json:"session_id"`
-	QRURL     string `json:"qr_url"`
-	QRCode    string `json:"qr_code"`
-	ExpiresIn int    `json:"expires_in"`
-}
-
-type qrLoginSession struct {
-	client    *QRClient
-	expiresAt time.Time
-	nextPoll  time.Time
-	inFlight  bool
-	cookie    string
-}
-
-// QRSessionManager tracks active admin QR login sessions in memory without leaking cookies to callers.
-type QRSessionManager struct {
-	mu            sync.Mutex
-	sessions      map[string]*qrLoginSession
-	clientFactory func() *QRClient
-	nowFn         func() time.Time
-}
-
-// DefaultQRManager is the process-wide Quark QR login session manager used by admin endpoints.
-var DefaultQRManager = NewQRSessionManager()
-
-// NewQRSessionManager initializes a new Quark QR session manager.
-func NewQRSessionManager() *QRSessionManager {
-	return &QRSessionManager{
-		sessions: make(map[string]*qrLoginSession),
-	}
-}
-
-func (m *QRSessionManager) now() time.Time {
-	if m.nowFn != nil {
-		return m.nowFn()
-	}
-	return time.Now()
-}
-
-func (m *QRSessionManager) newClient() *QRClient {
-	if m.clientFactory != nil {
-		return m.clientFactory()
-	}
-	return NewQRClient()
-}
-
-// findLocked must be called with m.mu held.
-func (m *QRSessionManager) findLocked(id string, now time.Time) *qrLoginSession {
-	login := m.sessions[id]
-	if login != nil && !now.Before(login.expiresAt) {
-		delete(m.sessions, id)
-		return nil
-	}
-	return login
-}
-
-// Remove deletes a session by ID.
-func (m *QRSessionManager) Remove(id string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.sessions, id)
-}
-
-// Start creates a fresh QR login session and returns its opaque session ID and QR image.
-func (m *QRSessionManager) Start(ctx context.Context) (*QRStartResult, error) {
-	id := rand.Text()
-	now := m.now()
-
-	m.mu.Lock()
-	if m.sessions == nil {
-		m.sessions = make(map[string]*qrLoginSession)
-	}
-	for sid := range m.sessions {
-		m.findLocked(sid, now)
-	}
-	if len(m.sessions) >= QRMaxSessions {
-		m.mu.Unlock()
-		return nil, ErrQRTooManySessions
-	}
-	login := &qrLoginSession{
-		client:    m.newClient(),
-		expiresAt: now.Add(QRDuration),
-		inFlight:  true,
-	}
-	m.sessions[id] = login
-	m.mu.Unlock()
-
-	qrURL, err := login.client.Start(ctx)
-	if err != nil {
-		m.Remove(id)
-		return nil, err
-	}
-	qrPNG, err := EncodeQRPNG(qrURL)
-	if err != nil {
-		m.Remove(id)
-		return nil, errors.New("cannot generate the Quark sign-in QR code")
-	}
-
-	m.mu.Lock()
-	now = m.now()
-	login.expiresAt = now.Add(QRDuration)
-	login.nextPoll = now.Add(QRPollDelay)
-	login.inFlight = false
-	m.mu.Unlock()
-
-	return &QRStartResult{
-		SessionID: id,
-		QRURL:     qrURL,
-		QRCode:    base64.StdEncoding.EncodeToString(qrPNG),
-		ExpiresIn: int(QRDuration / time.Second),
-	}, nil
-}
-
-// Poll checks the status of an existing session while respecting the upstream poll delay.
-func (m *QRSessionManager) Poll(ctx context.Context, sessionID string) (status string, retryable bool, err error) {
-	m.mu.Lock()
-	now := m.now()
-	login := m.findLocked(sessionID, now)
-	switch {
-	case login == nil:
-		m.mu.Unlock()
-		return "expired", false, nil
-	case login.cookie != "":
-		m.mu.Unlock()
-		return "authorized", false, nil
-	case login.inFlight || now.Before(login.nextPoll):
-		m.mu.Unlock()
-		return "waiting", false, nil
-	}
-	login.inFlight = true
-	deadline := login.expiresAt
-	m.mu.Unlock()
-
-	pollCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	st, cookieStr, pollErr := login.client.Poll(pollCtx)
-
-	m.mu.Lock()
-	now = m.now()
-	switch {
-	case !now.Before(deadline):
-		delete(m.sessions, sessionID)
-		st, pollErr = "expired", nil
-	case st == "waiting":
-		login.inFlight = false
-		login.nextPoll = now.Add(QRPollDelay)
-	case st == "authorized" && cookieStr != "" && pollErr == nil:
-		login.cookie = cookieStr
-		login.expiresAt = now.Add(QRSaveWindow)
-		login.inFlight = false
-	default:
-		delete(m.sessions, sessionID)
-	}
-	m.mu.Unlock()
-
-	if pollErr != nil {
-		return st, st == "waiting", pollErr
-	}
-	return st, false, nil
-}
-
-// ResolveAndCheckCookie verifies an authorized session against Quark's directory API and returns its cookie.
-// The caller should call Remove(sessionID) once the storage has been persisted.
-func (m *QRSessionManager) ResolveAndCheckCookie(ctx context.Context, sessionID, rootFolderID string) (string, error) {
-	m.mu.Lock()
-	login := m.findLocked(sessionID, m.now())
-	var cookieStr string
-	var client *QRClient
-	if login != nil {
-		cookieStr = login.cookie
-		client = login.client
-	}
-	m.mu.Unlock()
-	if cookieStr == "" || client == nil {
-		return "", ErrQRNotAuthorized
-	}
-	if err := client.CheckMount(ctx, cookieStr, strings.TrimSpace(rootFolderID)); err != nil {
-		if errors.Is(err, ErrQRInvalidCookie) {
-			m.Remove(sessionID)
-		}
-		return "", err
-	}
-	return cookieStr, nil
 }
