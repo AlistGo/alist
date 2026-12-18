@@ -51,7 +51,20 @@ const (
 
 // LoginStep is what the storage page shows. Prompt is a key under
 // storages.login.prompts in alist-web's English source; Message is the
-// English text used until the key is translated.
+// English text used until the key is translated. Params fill {name}
+// placeholders and must not need translation (numbers, phone numbers).
+//
+// Prompts the page knows:
+//
+//	scan_qr            Scan the QR code with the {app} app.   (app: product name)
+//	scanned            Scanned. Confirm the sign-in on your phone.
+//	enter_device_code  Enter the verification code shown on your device.
+//	enter_sms_code     Enter the code sent by SMS to {phone}.
+//	approve_on_device  Approve the sign-in request on your device.
+//	open_url           Open the link, finish the verification there, then continue.
+//	waiting            Waiting for the provider…
+//
+// A driver may add a prompt; it then needs an entry in alist-web.
 type LoginStep struct {
 	State   string            `json:"state"`
 	Prompt  string            `json:"prompt,omitempty"`
@@ -61,13 +74,13 @@ type LoginStep struct {
 	QRCode  string `json:"-"`
 	QRImage []byte `json:"qr_image,omitempty"`
 	// URL is a page the user opens: a sign-in link or a verification page.
-	URL       string       `json:"url,omitempty"`
-	Inputs    []LoginInput `json:"inputs,omitempty"`
+	URL    string       `json:"url,omitempty"`
+	Inputs []LoginInput `json:"inputs,omitempty"`
 	// Actions are extra buttons (resend a code, switch to SMS). Pressing one
 	// submits input {"action": name}; the label is translated from
 	// storages.login.actions.<name>.
-	Actions   []string     `json:"actions,omitempty"`
-	ExpiresIn int          `json:"expires_in,omitempty"` // seconds, for QR codes and codes
+	Actions   []string `json:"actions,omitempty"`
+	ExpiresIn int      `json:"expires_in,omitempty"` // seconds, for QR codes and codes
 	// Result is merged into the Addition on save. Never sent to the browser.
 	Result map[string]any `json:"-"`
 }
