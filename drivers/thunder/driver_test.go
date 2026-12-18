@@ -76,7 +76,6 @@ func newTestThunder(mountPath string) *Thunder {
 			Password:     "secret",
 			DeviceID:     "0123456789abcdef0123456789abcdef",
 			CaptchaToken: "",
-			CreditKey:    "",
 		},
 	}
 }
@@ -98,7 +97,6 @@ func TestThunderInitRestoresSessionWithRefreshToken(t *testing.T) {
 
 	x := newTestThunder("thunder-test-refresh")
 	x.Addition.RefreshToken = "rt-old"
-	x.Addition.CreditKey = "consumed-credit-key"
 
 	if err := x.Init(nil); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -109,9 +107,6 @@ func TestThunderInitRestoresSessionWithRefreshToken(t *testing.T) {
 	}
 	if x.Addition.RefreshToken != "rt-new" {
 		t.Fatalf("RefreshToken = %q, want %q", x.Addition.RefreshToken, "rt-new")
-	}
-	if x.Addition.CreditKey != "" {
-		t.Fatalf("CreditKey = %q, want cleared", x.Addition.CreditKey)
 	}
 	if x.Token() != "Bearer at-1" {
 		t.Fatalf("Token() = %q, want %q", x.Token(), "Bearer at-1")
@@ -177,7 +172,6 @@ func TestThunderInitFallsBackToLoginAndPersists(t *testing.T) {
 
 	x := newTestThunder("thunder-test-login")
 	x.Addition.RefreshToken = "rt-stale"
-	x.Addition.CreditKey = "consumed-credit-key"
 
 	if err := x.Init(nil); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -190,9 +184,6 @@ func TestThunderInitFallsBackToLoginAndPersists(t *testing.T) {
 	}
 	if got := ms.Paths(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected requests: %v", got)
-	}
-	if x.Addition.CreditKey != "" {
-		t.Fatalf("CreditKey = %q, want cleared", x.Addition.CreditKey)
 	}
 	if x.Addition.RefreshToken != "rt-2" {
 		t.Fatalf("RefreshToken = %q, want %q", x.Addition.RefreshToken, "rt-2")

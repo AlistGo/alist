@@ -16,9 +16,6 @@ import (
 
 type storageSaveRequest struct {
 	model.Storage
-	CloudLoginID     string `json:"cloud_login_id"`
-	QuarkQRSessionID string `json:"quark_qr_session_id"`
-	WPSQRSessionID   string `json:"wps_qr_session_id"`
 	// LoginID is a finished interactive sign-in (see storage_login.go).
 	LoginID string `json:"login_id"`
 
@@ -26,18 +23,14 @@ type storageSaveRequest struct {
 }
 
 func (req *storageSaveRequest) applyLogin(c *gin.Context, editing bool) bool {
-	sessions := 0
-	for _, id := range []string{req.CloudLoginID, req.QuarkQRSessionID, req.WPSQRSessionID, req.LoginID} {
-		if id != "" {
-			sessions++
-		}
-	}
-	if sessions > 1 {
-		common.ErrorStrResp(c, "use only one sign-in session at a time", 400)
+	if !applyStorageLogin(c, req) {
 		return false
 	}
-	return applyStorageLogin(c, req) && applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) &&
-		applyWPSLogin(c, req, editing) && applyCloudLogin(c, req, editing)
+	if applyWPSLogin(c, req, editing) && applyCloudLogin(c, req, editing) {
+		return true
+	}
+	finishStorageLogin(req.LoginID, false)
+	return false
 }
 
 func ListStorages(c *gin.Context) {
@@ -73,17 +66,12 @@ func CreateStorage(c *gin.Context) {
 		return
 	}
 	id, err := op.CreateStorage(c, req.Storage)
-	finishWPSLogin(req.WPSQRSessionID, err == nil || id != 0)
-	finishCloudLogin(req.CloudLoginID, err == nil || id != 0)
 	finishStorageLogin(req.LoginID, err == nil || id != 0)
 	if err != nil {
 		common.ErrorWithDataResp(c, err, 500, gin.H{
 			"id": id,
 		}, true)
 	} else {
-		if req.QuarkQRSessionID != "" {
-			quarkQRManager.Remove(req.QuarkQRSessionID)
-		}
 		common.SuccessResp(c, gin.H{
 			"id": id,
 		})
@@ -113,19 +101,14 @@ func UpdateStorage(c *gin.Context) {
 	}
 	err := op.UpdateStorage(editCtx, req.Storage)
 	// The updated credentials may already have been persisted before Init failed.
-	finishWPSLogin(req.WPSQRSessionID, true)
-	finishCloudLogin(req.CloudLoginID, true)
 	finishStorageLogin(req.LoginID, true)
-	if err != nil && (req.CloudLoginID != "" || req.WPSQRSessionID != "" || req.LoginID != "") {
+	if err != nil && req.LoginID != "" {
 		common.ErrorResp(c, err, 409, true)
 		return
 	}
 	if err != nil {
 		common.ErrorResp(c, err, 500, true)
 	} else {
-		if req.QuarkQRSessionID != "" {
-			quarkQRManager.Remove(req.QuarkQRSessionID)
-		}
 		common.SuccessResp(c)
 	}
 }

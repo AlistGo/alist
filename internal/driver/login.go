@@ -51,15 +51,16 @@ const (
 
 // LoginStep is what the storage page shows. Prompt is a key under
 // storages.login.prompts in alist-web's English source; Message is the
-// English text used until the key is translated. Params fill {name}
+// English text used until the key is translated. Params fill {{name}}
 // placeholders and must not need translation (numbers, phone numbers).
 //
 // Prompts the page knows:
 //
-//	scan_qr            Scan the QR code with the {app} app.   (app: product name)
+//	scan_qr            Scan the QR code with the {{app}} app. (app: product name)
 //	scanned            Scanned. Confirm the sign-in on your phone.
 //	enter_device_code  Enter the verification code shown on your device.
-//	enter_sms_code     Enter the code sent by SMS to {phone}.
+//	enter_sms_code     Enter the code sent by SMS to {{phone}}.
+//	enter_phone        Enter the mobile number of the account (input: phone).
 //	approve_on_device  Approve the sign-in request on your device.
 //	open_url           Open the link, finish the verification there, then continue.
 //	waiting            Waiting for the provider…

@@ -1,6 +1,7 @@
 package _189_tv_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
@@ -27,6 +28,7 @@ import (
 	"github.com/alist-org/alist/v3/internal/driver"
 	"github.com/alist-org/alist/v3/internal/model"
 	"github.com/alist-org/alist/v3/internal/op"
+	"github.com/alist-org/alist/v3/internal/storagelogin"
 	"github.com/alist-org/alist/v3/internal/stream"
 	"github.com/alist-org/alist/v3/pkg/utils"
 	"gorm.io/driver/sqlite"
@@ -35,18 +37,24 @@ import (
 )
 
 // These scenarios cover the external protocol failures that can break a mount:
-// losing a pending QR login on a new driver instance; requiring a family for a
+// a QR sign-in poll that waits on the provider, a rejected QR code that is not
+// replaced, polling that outlives a canceled sign-in; requiring a family for a
 // personal account; wrong app/session signatures; truncated pagination; numeric
 // IDs or TV dates losing information; swallowed HTTP-200 errors; simultaneous
 // session renewal; cancellation; failed batch tasks; and upload/commit mismatch.
 const loginURL = "https://cloud.189.cn/t/fixture"
+
+// qrPollIntervalForTests is the QR poll interval export_test.go sets.
+const qrPollIntervalForTests = 20 * time.Millisecond
 
 type cloudTV struct {
 	t               *testing.T
 	mu              sync.Mutex
 	authorized      bool
 	qrRequests      int
-	qrPollFailure   bool
+	qrPollFailure   bool // reject the next QR poll
+	qrRejectAll     bool // reject every QR poll
+	qrPolls         int
 	merges          int
 	exchangedToken  string
 	familyRequests  int
@@ -122,9 +130,11 @@ func (s *cloudTV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.json(w, map[string]any{"uuid": s.loginURL()})
 	case "/family/manage/qrcodeLoginResult.action":
 		if r.URL.Query().Get("uuid") != s.loginURL() {
-			s.t.Error("QR poll did not use saved UUID")
+			s.t.Error("QR poll did not use the current UUID")
 		}
-		if s.qrPollFailure {
+		s.qrPolls++
+		if s.qrPollFailure || s.qrRejectAll {
+			s.qrPollFailure = false
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"res_code":"QrCodeRollLoginFail","res_message":"qrCodeRollLogin() - QrCodeRollLoginFail"}`)
@@ -334,35 +344,112 @@ func savedAddition(t *testing.T, id uint) map[string]any {
 	return fields
 }
 
-func TestQRLoginSurvivesNewDriverInstance(t *testing.T) {
-	s := setup(t)
-	id, d, err := create(t, `{}`)
-	if err == nil {
-		t.Fatal("unauthenticated mount succeeded")
-	}
-	if !strings.Contains(d.GetStorage().Status, loginURL) || !strings.Contains(d.GetStorage().Status, "data:image/png;base64,") {
-		t.Fatal("pending mount does not expose a QR image and login link")
-	}
-	if savedAddition(t, id)["login_uuid"] != loginURL {
-		t.Fatal("pending QR login was not persisted")
-	}
-	if err := op.DisableStorage(context.Background(), id); err != nil {
+// startLogin begins the QR sign-in the way the storage page does.
+func startLogin(t *testing.T) (*storagelogin.Manager, string, storagelogin.Target, driver.LoginStep) {
+	t.Helper()
+	newDriver, err := op.GetDriver("189CloudTV")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := op.EnableStorage(context.Background(), id); err == nil {
-		t.Fatal("unconfirmed QR login succeeded")
+	l, ok := newDriver().(driver.Login)
+	if !ok || len(l.LoginMethods()) != 1 || l.LoginMethods()[0].Name != "qr" || len(l.LoginMethods()[0].Fields) != 0 {
+		t.Fatal("189 TV does not offer the QR sign-in")
+	}
+	m := storagelogin.NewManager()
+	target := storagelogin.Target{Owner: "admin", Driver: "189CloudTV"}
+	id, step, err := m.Start(context.Background(), target, l, "qr", []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Cancel(id, target) })
+	return m, id, target, step
+}
+
+// waitStep polls the sign-in until done reports true.
+func waitStep(t *testing.T, m *storagelogin.Manager, id string, target storagelogin.Target, done func(driver.LoginStep, error) bool) (driver.LoginStep, error) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		started := time.Now()
+		step, err := m.Step(context.Background(), id, target, nil)
+		if time.Since(started) > time.Second {
+			t.Fatal("a poll waited for the provider")
+		}
+		if done(step, err) {
+			return step, err
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sign-in stuck at %+v (%v)", step, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (s *cloudTV) counts() (qr, polls int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.qrRequests, s.qrPolls
+}
+
+func TestQRLoginOnStoragePage(t *testing.T) {
+	s := setup(t)
+	id, d, err := create(t, `{}`)
+	if err == nil || !strings.Contains(err.Error(), "sign in with the QR code on the storage page") {
+		t.Fatalf("unauthenticated mount: %v", err)
+	}
+	if status := d.GetStorage().Status; strings.Contains(status, "data:image") || strings.Contains(status, "<") || strings.Contains(status, loginURL) {
+		t.Fatalf("storage status shows a sign-in: %q", status)
+	}
+	if qr, _ := s.counts(); qr != 0 {
+		t.Fatal("Init started a QR sign-in")
+	}
+
+	m, loginID, target, step := startLogin(t)
+	if step.State != driver.LoginStatePending || step.Prompt != "scan_qr" || step.Params["app"] != "Tianyi Cloud" ||
+		step.URL != loginURL || step.QRCode != loginURL || !bytes.HasPrefix(step.QRImage, []byte("\x89PNG")) {
+		t.Fatalf("unexpected first step %+v", step)
+	}
+	// unconfirmed polls keep the QR code
+	step, err = waitStep(t, m, loginID, target, func(driver.LoginStep, error) bool { _, polls := s.counts(); return polls >= 2 })
+	if err != nil || step.State != driver.LoginStatePending || step.Prompt != "scan_qr" {
+		t.Fatalf("unconfirmed sign-in: %+v %v", step, err)
 	}
 	s.mu.Lock()
 	s.authorized = true
 	s.mu.Unlock()
-	if err := op.DisableStorage(context.Background(), id); err != nil {
+	step, err = waitStep(t, m, loginID, target, func(step driver.LoginStep, err error) bool { return err != nil || step.State == driver.LoginStateDone })
+	if err != nil || step.State != driver.LoginStateDone {
+		t.Fatalf("confirmed sign-in: %+v %v", step, err)
+	}
+	result, err := m.Claim(loginID, target)
+	if err != nil || len(result) != 1 || result["access_token"] != "tv-token" {
+		t.Fatalf("sign-in result %v %v", result, err)
+	}
+
+	// saving the storage merges the result into the Addition
+	storage, err := db.GetStorageById(id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := op.EnableStorage(context.Background(), id); err != nil {
+	fields := savedAddition(t, id)
+	for k, v := range result {
+		fields[k] = v
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := savedAddition(t, id)["access_token"]; got != "tv-token" {
+	storage.Addition = string(raw)
+	if err := op.UpdateStorage(context.Background(), *storage); err != nil {
+		t.Fatal(err)
+	}
+	m.Finish(loginID, true)
+	saved := savedAddition(t, id)
+	if saved["access_token"] != "tv-token" {
 		t.Fatal("authorized access token was not persisted")
+	}
+	if _, ok := saved["login_uuid"]; ok {
+		t.Fatal("the old QR sign-in state is still saved")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -373,33 +460,53 @@ func TestQRLoginSurvivesNewDriverInstance(t *testing.T) {
 
 func TestRejectedQRChallengeIsReplaced(t *testing.T) {
 	s := setup(t)
-	id, _, err := create(t, `{}`)
-	if err == nil {
-		t.Fatal("unauthenticated mount succeeded")
-	}
 	s.mu.Lock()
 	s.qrPollFailure = true
 	s.mu.Unlock()
-	if err := op.DisableStorage(context.Background(), id); err != nil {
-		t.Fatal(err)
-	}
-	if err := op.EnableStorage(context.Background(), id); err == nil {
-		t.Fatal("rejected QR challenge succeeded")
-	}
-	if savedAddition(t, id)["login_uuid"] != loginURL+"?challenge=2" {
-		t.Fatal("rejected QR challenge was not replaced and persisted")
+	m, loginID, target, _ := startLogin(t)
+	step, err := waitStep(t, m, loginID, target, func(step driver.LoginStep, err error) bool {
+		return err != nil || step.URL != loginURL
+	})
+	if err != nil || step.State != driver.LoginStatePending || step.URL != loginURL+"?challenge=2" || step.QRCode != step.URL {
+		t.Fatalf("rejected QR challenge was not replaced: %+v %v", step, err)
 	}
 	s.mu.Lock()
-	s.qrPollFailure, s.authorized = false, true
+	s.authorized = true
 	s.mu.Unlock()
-	if err := op.DisableStorage(context.Background(), id); err != nil {
-		t.Fatal(err)
+	step, err = waitStep(t, m, loginID, target, func(step driver.LoginStep, err error) bool { return err != nil || step.State == driver.LoginStateDone })
+	if err != nil || step.State != driver.LoginStateDone {
+		t.Fatalf("replacement QR challenge could not complete login: %+v %v", step, err)
 	}
-	if err := op.EnableStorage(context.Background(), id); err != nil {
-		t.Fatalf("replacement QR challenge could not complete login: %v", err)
+	if result, _ := m.Claim(loginID, target); result["access_token"] != "tv-token" {
+		t.Fatal("replacement QR login did not return the token")
 	}
-	if savedAddition(t, id)["access_token"] != "tv-token" {
-		t.Fatal("replacement QR login did not save the token")
+
+	// a provider that keeps rejecting QR codes ends the sign-in
+	s.mu.Lock()
+	s.qrRejectAll, s.authorized, s.qrRequests = true, false, 0
+	s.mu.Unlock()
+	m, loginID, target, _ = startLogin(t)
+	step, err = waitStep(t, m, loginID, target, func(_ driver.LoginStep, err error) bool { return err != nil })
+	if step.State != "" || !strings.Contains(err.Error(), "QR code expired") {
+		t.Fatalf("endless QR rejections: %+v %v", step, err)
+	}
+	if qr, _ := s.counts(); qr != 10 {
+		t.Fatalf("requested %d QR codes", qr)
+	}
+}
+
+func TestQRLoginCancelStopsPolling(t *testing.T) {
+	s := setup(t)
+	m, loginID, target, _ := startLogin(t)
+	waitStep(t, m, loginID, target, func(driver.LoginStep, error) bool { _, polls := s.counts(); return polls >= 1 })
+	m.Cancel(loginID, target)
+	_, polls := s.counts()
+	time.Sleep(10 * qrPollIntervalForTests)
+	if _, after := s.counts(); after != polls {
+		t.Fatalf("polling continued after cancel: %d -> %d", polls, after)
+	}
+	if _, err := m.Step(context.Background(), loginID, target, nil); !errors.Is(err, storagelogin.ErrNoSession) {
+		t.Fatalf("canceled sign-in still answers: %v", err)
 	}
 }
 
