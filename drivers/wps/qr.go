@@ -32,9 +32,9 @@ const (
 var (
 	ErrQRExpired  = errors.New("WPS QR code expired")
 	ErrQRCanceled = errors.New("WPS QR login canceled")
-	errQRNetwork  = errors.New("WPS 暂时无法连接，请重试")
-	errQRResponse = errors.New("WPS 扫码服务返回异常，请刷新二维码")
-	errQRGrant    = errors.New("WPS 授权未完成，请刷新二维码或使用金山文档 Cookie")
+	errQRNetwork  = errors.New("cannot reach WPS, try again")
+	errQRResponse = errors.New("unexpected response from the WPS QR service, refresh the QR code")
+	errQRGrant    = errors.New("WPS authorization is not finished: refresh the QR code or use a KDocs Cookie")
 )
 
 // QRLogin belongs to one scan only. The jar, PKCE verifier and grants never go
@@ -145,7 +145,7 @@ func (q *QRLogin) request(ctx context.Context, endpoint string, payload any) (qr
 	case "QRCodeCanceled", "QRCodeCancelled", "UserCancel":
 		return res, ErrQRCanceled
 	case "RiskUserDeviceLimit":
-		return res, errors.New("WPS 登录设备数已达上限，请先在 WPS 管理设备")
+		return res, errors.New("too many devices are signed in to WPS, remove one in WPS first")
 	}
 	if resp.StatusCode >= 500 {
 		return res, errQRNetwork

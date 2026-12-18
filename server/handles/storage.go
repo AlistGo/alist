@@ -24,7 +24,7 @@ type storageSaveRequest struct {
 func (req *storageSaveRequest) applyLogin(c *gin.Context, editing bool) bool {
 	if (req.CloudLoginID != "" && req.WPSQRSessionID != "") ||
 		(req.QuarkQRSessionID != "" && (req.CloudLoginID != "" || req.WPSQRSessionID != "")) {
-		common.ErrorStrResp(c, "一次只能使用一个登录会话", 400)
+		common.ErrorStrResp(c, "use only one sign-in session at a time", 400)
 		return false
 	}
 	return applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) &&

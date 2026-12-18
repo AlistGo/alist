@@ -16,7 +16,7 @@ import (
 )
 
 var errInvalidAccess = errors.New("189pc: invalid access token")
-var errLoginExpired = errors.New("天翼云盘登录已过期，请再次保存存储并重新登录")
+var errLoginExpired = errors.New("189 Cloud sign-in expired: save the storage again to sign in")
 
 func sessionExpired(body []byte) bool {
 	return bytes.Contains(body, []byte("userSessionBO is null")) ||
@@ -49,7 +49,7 @@ func (y *Cloud189PC) initAuth(ctx context.Context) error {
 		return y.loginByQRCode(ctx)
 	}
 	if y.Username == "" || y.Password == "" {
-		return errors.New("请填写天翼云盘账号和密码，或选择扫码登录")
+		return errors.New("enter the 189 Cloud username and password, or choose QR code login")
 	}
 	return y.loginByPassword(ctx)
 }
