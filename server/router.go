@@ -168,6 +168,11 @@ func admin(g *gin.RouterGroup) {
 	storage.POST("/wps_qr/poll", handles.PollWPSQRLogin)
 	storage.POST("/wps_qr/cancel", handles.CancelWPSQRLogin)
 
+	login := storage.Group("/login")
+	login.POST("/start", handles.StartStorageLogin)
+	login.POST("/step", handles.StepStorageLogin)
+	login.POST("/cancel", handles.CancelStorageLogin)
+
 	cloud := storage.Group("/cloud_login")
 	cloud.POST("/start", handles.StartCloudLogin)
 	cloud.POST("/poll", handles.PollCloudLogin)

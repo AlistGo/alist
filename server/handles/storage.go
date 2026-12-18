@@ -19,15 +19,24 @@ type storageSaveRequest struct {
 	CloudLoginID     string `json:"cloud_login_id"`
 	QuarkQRSessionID string `json:"quark_qr_session_id"`
 	WPSQRSessionID   string `json:"wps_qr_session_id"`
+	// LoginID is a finished interactive sign-in (see storage_login.go).
+	LoginID string `json:"login_id"`
+
+	loginResult map[string]any
 }
 
 func (req *storageSaveRequest) applyLogin(c *gin.Context, editing bool) bool {
-	if (req.CloudLoginID != "" && req.WPSQRSessionID != "") ||
-		(req.QuarkQRSessionID != "" && (req.CloudLoginID != "" || req.WPSQRSessionID != "")) {
+	sessions := 0
+	for _, id := range []string{req.CloudLoginID, req.QuarkQRSessionID, req.WPSQRSessionID, req.LoginID} {
+		if id != "" {
+			sessions++
+		}
+	}
+	if sessions > 1 {
 		common.ErrorStrResp(c, "use only one sign-in session at a time", 400)
 		return false
 	}
-	return applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) &&
+	return applyStorageLogin(c, req) && applyQuarkQRSessionToStorage(c, &req.Storage, req.QuarkQRSessionID) &&
 		applyWPSLogin(c, req, editing) && applyCloudLogin(c, req, editing)
 }
 
@@ -66,6 +75,7 @@ func CreateStorage(c *gin.Context) {
 	id, err := op.CreateStorage(c, req.Storage)
 	finishWPSLogin(req.WPSQRSessionID, err == nil || id != 0)
 	finishCloudLogin(req.CloudLoginID, err == nil || id != 0)
+	finishStorageLogin(req.LoginID, err == nil || id != 0)
 	if err != nil {
 		common.ErrorWithDataResp(c, err, 500, gin.H{
 			"id": id,
@@ -105,7 +115,8 @@ func UpdateStorage(c *gin.Context) {
 	// The updated credentials may already have been persisted before Init failed.
 	finishWPSLogin(req.WPSQRSessionID, true)
 	finishCloudLogin(req.CloudLoginID, true)
-	if err != nil && (req.CloudLoginID != "" || req.WPSQRSessionID != "") {
+	finishStorageLogin(req.LoginID, true)
+	if err != nil && (req.CloudLoginID != "" || req.WPSQRSessionID != "" || req.LoginID != "") {
 		common.ErrorResp(c, err, 409, true)
 		return
 	}

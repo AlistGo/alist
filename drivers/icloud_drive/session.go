@@ -673,51 +673,6 @@ var errPCSPending = errors.New("Advanced Data Protection is on: approve the \"Ac
 
 // ---------- pending 2FA state ----------
 
-// pendingAuth is what must survive between "save #1" (code pushed) and "save #2" (code entered).
-type pendingAuth struct {
-	Scnt           string `json:"s"`
-	SessionID      string `json:"i"`
-	AuthAttributes string `json:"a"`
-	FrameID        string `json:"f"`
-	SessionToken   string `json:"t"`
-	AccountCountry string `json:"ac"`
-	DomainToUse    string `json:"d,omitempty"`
-	Cookies        string `json:"ck,omitempty"`
-	PhoneID        int    `json:"pid,omitempty"`
-	PhoneMode      string `json:"pm,omitempty"`
-}
-
-func (s *session) savePending(phoneID int, phoneMode string) string {
-	p := pendingAuth{
-		Scnt: s.Scnt, SessionID: s.SessionID, AuthAttributes: s.AuthAttributes, FrameID: s.FrameID,
-		SessionToken: s.SessionToken, AccountCountry: s.AccountCountry, DomainToUse: s.DomainToUse,
-		Cookies: s.cookieString(), PhoneID: phoneID, PhoneMode: phoneMode,
-	}
-	b, _ := json.Marshal(p)
-	return base64.StdEncoding.EncodeToString(b)
-}
-
-func loadPending(raw string) (*pendingAuth, error) {
-	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
-	if err != nil {
-		return nil, fmt.Errorf("corrupt auth_state, clear it and save again: %w", err)
-	}
-	var p pendingAuth
-	if err := json.Unmarshal(b, &p); err != nil {
-		return nil, fmt.Errorf("corrupt auth_state, clear it and save again: %w", err)
-	}
-	return &p, nil
-}
-
-func (s *session) restorePending(p *pendingAuth) error {
-	s.Scnt, s.SessionID, s.AuthAttributes = p.Scnt, p.SessionID, p.AuthAttributes
-	s.FrameID, s.SessionToken, s.AccountCountry = p.FrameID, p.SessionToken, p.AccountCountry
-	s.Cookies = parseCookies(p.Cookies)
-	if p.DomainToUse != "" {
-		return s.setDomain(p.DomainToUse)
-	}
-	return nil
-}
 
 func (s *session) clearCookies() {
 	s.mu.Lock()
