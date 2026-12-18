@@ -48,6 +48,8 @@ type fakeVivo struct {
 	authorized   bool
 	ticketSeen   bool
 	expired      bool
+	// userDomain is what userInfo.do answers as domain; empty means the server URL.
+	userDomain string
 }
 
 func newFakeVivo(t *testing.T) *fakeVivo {
@@ -230,7 +232,13 @@ func (f *fakeVivo) disk(w http.ResponseWriter, r *http.Request) {
 	case "/api/webdisk/user/userInfo.do":
 		// vivo extends the session with a new cookie now and then
 		http.SetCookie(w, &http.Cookie{Name: "vivo_yun_session", Value: "s2", Path: "/"})
-		reply(w, 0, map[string]any{"domain": f.srv.URL, "totalSpace": 5368709120})
+		f.mu.Lock()
+		domain := f.userDomain
+		f.mu.Unlock()
+		if domain == "" {
+			domain = f.srv.URL
+		}
+		reply(w, 0, map[string]any{"domain": domain, "totalSpace": 5368709120})
 	case "/api/webdisk/meta/getCfg.do":
 		reply(w, 0, map[string]any{"partSize": 5})
 	case "/api/webdisk/user/getStsToken.do":
@@ -506,6 +514,31 @@ func TestListAndLink(t *testing.T) {
 	}
 	if _, err := d.Link(context.Background(), dir, model.LinkArgs{}); err == nil {
 		t.Error("want an error for a folder link")
+	}
+}
+
+// vivo answers userInfo.domain = "DUMMY" for some set-up accounts; the web app
+// treats any non-empty value as set up and takes hosts from the files.
+func TestInitAcceptsPlaceholderDomain(t *testing.T) {
+	f := newFakeVivo(t)
+	f.userDomain = "DUMMY"
+	d := initDriver(t, f)
+	objs, err := d.List(context.Background(), &model.Object{ID: rootID, IsFolder: true}, model.ListArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := d.Link(context.Background(), objs[1], model.LinkArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(link.URL, f.srv.URL+"/api/file/webdisk/download.do?") {
+		t.Errorf("link = %s", link.URL)
+	}
+	f.mu.Lock()
+	inits := len(f.queries["/api/webdisk/user/initUser.do"])
+	f.mu.Unlock()
+	if inits != 0 {
+		t.Error("a placeholder domain must not set the drive up again")
 	}
 }
 

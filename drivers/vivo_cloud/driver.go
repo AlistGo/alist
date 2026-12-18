@@ -103,9 +103,13 @@ func (d *VivoCloud) Init(ctx context.Context) error {
 			return err
 		}
 	}
-	u, err := url.Parse(strings.TrimRight(info.Domain, "/"))
-	if err != nil || !trustedURL(u) {
-		return errBadResponse
+	// The web app only reads userInfo.domain to tell a new user (empty) from
+	// one whose drive is set up; vivo may answer a placeholder such as
+	// "DUMMY". Files carry their own download host and uploads get theirs
+	// from pre.do, so a host here is only a fallback for links.
+	var fallback string
+	if u, err := url.Parse(strings.TrimRight(info.Domain, "/")); err == nil && trustedURL(u) {
+		fallback = u.String()
 	}
 	var cfg configData
 	if d.get(ctx, "/api/webdisk/meta/getCfg.do", nil, &cfg) == nil && cfg.PartSize > 0 {
@@ -114,7 +118,7 @@ func (d *VivoCloud) Init(ctx context.Context) error {
 		d.mu.Unlock()
 	}
 	d.mu.Lock()
-	d.domain = u.String()
+	d.domain = fallback
 	d.ready = true
 	d.mu.Unlock()
 	return nil
