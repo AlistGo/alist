@@ -63,6 +63,11 @@ const (
 //	enter_phone        Enter the mobile number of the account (input: phone).
 //	approve_on_device  Approve the sign-in request on your device.
 //	open_url           Open the link, finish the verification there, then continue.
+//	solve_captcha      Thunder: solve the captcha and paste the captcha_token.
+//	verify_sign_in     Open the link and finish the verification (no inputs).
+//	xunlei_review_console  Thunder: run the Copy command in the console of URL,
+//	                   pass the SMS check there, paste the creditkey it prints.
+//	enter_captcha      Enter the characters shown in the image (input: captcha).
 //	waiting            Waiting for the provider…
 //
 // A driver may add a prompt; it then needs an entry in alist-web.
@@ -75,7 +80,10 @@ type LoginStep struct {
 	QRCode  string `json:"-"`
 	QRImage []byte `json:"qr_image,omitempty"`
 	// URL is a page the user opens: a sign-in link or a verification page.
-	URL    string       `json:"url,omitempty"`
+	URL string `json:"url,omitempty"`
+	// Copy is text the user copies elsewhere (a command to run on the
+	// page at URL, say); the page shows it with a copy button.
+	Copy   string       `json:"copy,omitempty"`
 	Inputs []LoginInput `json:"inputs,omitempty"`
 	// Actions are extra buttons (resend a code, switch to SMS). Pressing one
 	// submits input {"action": name}; the label is translated from

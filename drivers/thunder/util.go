@@ -214,10 +214,12 @@ func (c *Common) getReviewData(res *resty.Response) error {
 		return errors.New("Xunlei asked for a verification but sent no verification page")
 	}
 	deviceSign := generateDeviceSign(c.DeviceID, c.PackageName)
-	return &reviewRequiredError{
-		CreditKey: reviewResp.Creditkey,
-		URL:       reviewResp.Reviewurl + "&deviceid=" + deviceSign,
-	}
+	return &reviewRequiredError{Data: reviewData{
+		CreditKey:  reviewResp.Creditkey,
+		ReviewURL:  reviewResp.Reviewurl + "&deviceid=" + deviceSign,
+		DeviceID:   deviceSign,
+		DeviceSign: deviceSign,
+	}}
 }
 
 // 计算文件Gcid
