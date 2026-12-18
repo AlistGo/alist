@@ -124,13 +124,14 @@ func (r *reviewSMS) cookies(req *http.Request) {
 }
 
 type reviewResp struct {
-	ErrorCode json.Number `json:"errorCode"`
-	Error     string      `json:"error"`
-	ErrorDesc string      `json:"errorDesc"`
-	Code      json.Number `json:"code"`
-	Msg       string      `json:"msg"`
-	Token     string      `json:"token"`
-	CreditKey string      `json:"creditkey"`
+	ErrorCode     json.Number `json:"errorCode"`
+	Error         string      `json:"error"`
+	ErrorDesc     string      `json:"error_description"`
+	Code          json.Number `json:"code"`
+	Msg           string      `json:"msg"`
+	Token         string      `json:"token"`
+	CreditKey     string      `json:"creditkey"`
+	SecurityToken string      `json:"securitytoken"`
 }
 
 func (e reviewResp) message() string {
@@ -142,32 +143,62 @@ func (e reviewResp) message() string {
 	return "error " + e.ErrorCode.String() + e.Code.String()
 }
 
-// getJSON calls a JSONP endpoint and decodes the object inside.
-func (r *reviewSMS) getJSON(path string, q url.Values, out any) error {
+// get calls a JSONP endpoint the way the page does (jQuery adds a callback).
+func (r *reviewSMS) get(path string, q url.Values) (reviewResp, error) {
+	q.Set("callback", "jQuery"+strconv.FormatInt(time.Now().UnixNano(), 10))
 	req, err := http.NewRequest(http.MethodGet, r.host+path+"?"+q.Encode(), nil)
 	if err != nil {
-		return err
+		return reviewResp{}, err
 	}
+	return r.do(req)
+}
+
+func (r *reviewSMS) do(req *http.Request) (reviewResp, error) {
 	r.cookies(req)
 	res, err := r.client.Do(req)
 	if err != nil {
-		return err
+		return reviewResp{}, err
 	}
 	defer res.Body.Close()
 	var buf bytes.Buffer
 	if _, err := buf.ReadFrom(res.Body); err != nil {
-		return err
+		return reviewResp{}, err
 	}
-	return decodeJSONP(buf.Bytes(), out)
+	return readAnswer(res.StatusCode, buf.Bytes(), res.Cookies())
 }
 
-// decodeJSONP accepts plain JSON or callback({...}).
-func decodeJSONP(b []byte, out any) error {
-	start, end := bytes.IndexByte(b, '{'), bytes.LastIndexByte(b, '}')
-	if start < 0 || end < start {
-		return fmt.Errorf("unexpected answer from Xunlei: %.100s", b)
+// readAnswer takes the answer from the body, JSON or callback({...}), or,
+// when the body is empty, from the cookies: for the web platform without a
+// callback (and for the form posts of the page), Xunlei sets the fields as
+// cookies, with the error code as blogresult.
+func readAnswer(status int, body []byte, cookies []*http.Cookie) (reviewResp, error) {
+	var out reviewResp
+	if start, end := bytes.IndexByte(body, '{'), bytes.LastIndexByte(body, '}'); start >= 0 && end > start {
+		return out, json.Unmarshal(body[start:end+1], &out)
 	}
-	return json.Unmarshal(b[start:end+1], out)
+	found := false
+	for _, c := range cookies {
+		v := strings.Trim(c.Value, "\"")
+		switch c.Name {
+		case "blogresult":
+			out.ErrorCode = json.Number(v)
+		case "token":
+			out.Token = v
+		case "securitytoken":
+			out.SecurityToken = v
+		case "creditkey":
+			out.CreditKey = v
+		case "error_description":
+			out.ErrorDesc = v
+		default:
+			continue
+		}
+		found = true
+	}
+	if !found || out.ErrorCode == "" {
+		return out, fmt.Errorf("unexpected answer from Xunlei (HTTP %d): %.100s", status, body)
+	}
+	return out, nil
 }
 
 // send asks Xunlei to text the code.
@@ -176,8 +207,8 @@ func (r *reviewSMS) send() error {
 	q.Set("csrf_token", r.csrfToken())
 	q.Set("smsEvent", smsEventLogin)
 	q.Set("creditkey", r.data.CreditKey)
-	var resp reviewResp
-	if err := r.getJSON("/xluser.core.login/v3/sendsms", q, &resp); err != nil {
+	resp, err := r.get("/xluser.core.login/v3/sendsms", q)
+	if err != nil {
 		return err
 	}
 	if resp.CreditKey != "" {
@@ -213,27 +244,13 @@ func (r *reviewSMS) check(code string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
-	r.cookies(req)
-	res, err := r.client.Do(req)
+	ans, err := r.do(req)
 	if err != nil {
 		return "", err
 	}
-	res.Body.Close()
-	// the page reads the result from cookies
-	var result, security string
-	for _, c := range res.Cookies() {
-		switch c.Name {
-		case "blogresult":
-			result = c.Value
-		case "securitytoken":
-			security = c.Value
-		}
-	}
+	result, security := ans.ErrorCode.String(), ans.SecurityToken
 	if result != "0" {
-		if result == "" {
-			return "", errors.New("Xunlei gave no answer to the code: try again, or use the manual verification")
-		}
-		return "", fmt.Errorf("Xunlei rejected the code (result %s): check it, or request a new one", result)
+		return "", fmt.Errorf("Xunlei rejected the code: %s", ans.message())
 	}
 
 	q := url.Values{}
@@ -246,8 +263,8 @@ func (r *reviewSMS) check(code string) (string, error) {
 	q.Set("data", security)
 	q.Set("result", result)
 	q.Set("appid", r.params.Get("appid"))
-	var resp reviewResp
-	if err := r.getJSON("/credit/v1/report", q, &resp); err != nil {
+	resp, err := r.get("/credit/v1/report", q)
+	if err != nil {
 		return "", err
 	}
 	if resp.Code.String() != "200" || resp.CreditKey == "" {

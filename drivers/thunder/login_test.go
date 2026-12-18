@@ -59,15 +59,15 @@ func (f *xunleiFake) handle(path string, w http.ResponseWriter, r *http.Request)
 		sign := q.Get("devicesign")
 		if !strings.HasPrefix(sign, "div101.") || q.Get("csrf_token") != utils.GetMD5EncodeStr(sign[:32]) ||
 			q.Get("creditkey") != "credit-1" || q.Get("smsEvent") != "34" || q.Get("mobile") != "138****1111" || q.Get("userID") != "42" {
-			fmt.Fprint(w, `jQuery1({"errorCode":"2","errorDesc":"bad request"})`)
+			xunleiAnswer(w, r, `{"errorCode":"2","error_description":"bad request"}`)
 			return
 		}
 		if f.smsFail {
-			fmt.Fprint(w, `jQuery1({"errorCode":"11","errorDesc":"image captcha required"})`)
+			xunleiAnswer(w, r, `{"errorCode":"11","error_description":"image captcha required"}`)
 			return
 		}
 		f.smsSent++
-		fmt.Fprint(w, `jQuery1({"errorCode":"0","token":"sms-token"})`)
+		xunleiAnswer(w, r, `{"errorCode":"0","token":"sms-token"}`)
 	case "/xluser.core.login/v3/checksms":
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			http.Error(w, err.Error(), 400)
@@ -82,10 +82,10 @@ func (f *xunleiFake) handle(path string, w http.ResponseWriter, r *http.Request)
 	case "/credit/v1/report":
 		q := r.URL.Query()
 		if q.Get("data") == "sec-1" && q.Get("result") == "0" && q.Get("type") == "sms" && q.Get("userid") == "42" {
-			fmt.Fprint(w, `jQuery2({"code":200,"creditkey":"`+passedKey+`"})`)
+			xunleiAnswer(w, r, `{"code":200,"creditkey":"`+passedKey+`"}`)
 			return
 		}
-		fmt.Fprint(w, `jQuery2({"code":400,"msg":"bad report"})`)
+		xunleiAnswer(w, r, `{"code":400,"error_description":"bad report"}`)
 	case "/v1/shield/captcha/init":
 		var req CaptchaTokenRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -99,6 +99,24 @@ func (f *xunleiFake) handle(path string, w http.ResponseWriter, r *http.Request)
 		writeJSON(w, TokenResp{TokenType: "Bearer", AccessToken: "at-1", RefreshToken: "rt-1", ExpiresIn: 7200, UserID: "u1"})
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+// xunleiAnswer answers like Xunlei: callback(json) when the request names a
+// callback, otherwise (for the web platform) the fields as cookies and an
+// empty body.
+func xunleiAnswer(w http.ResponseWriter, r *http.Request, body string) {
+	if cb := r.URL.Query().Get("callback"); cb != "" {
+		fmt.Fprintf(w, "%s(%s)", cb, body)
+		return
+	}
+	var m map[string]any
+	_ = json.Unmarshal([]byte(body), &m)
+	for k, v := range m {
+		if k == "errorCode" {
+			k = "blogresult"
+		}
+		http.SetCookie(w, &http.Cookie{Name: k, Value: fmt.Sprint(v)})
 	}
 }
 
@@ -272,6 +290,28 @@ func TestThunderLoginManualReview(t *testing.T) {
 		if err != nil || step.State != driver.LoginStateDone {
 			t.Fatalf("pasted key: %+v %v", step, err)
 		}
+	}
+}
+
+func TestReadXunleiAnswer(t *testing.T) {
+	// the body, plain or JSONP
+	for _, body := range []string{`{"errorCode":"0","token":"t1"}`, `jQuery123({"errorCode":"0","token":"t1"})`} {
+		a, err := readAnswer(200, []byte(body), nil)
+		if err != nil || a.ErrorCode != "0" || a.Token != "t1" {
+			t.Fatalf("%s: %+v %v", body, a, err)
+		}
+	}
+	// an empty body with the fields as cookies (the web platform without a callback)
+	a, err := readAnswer(200, nil, []*http.Cookie{
+		{Name: "blogresult", Value: "0"}, {Name: "token", Value: "t1"}, {Name: "securitytoken", Value: "s1"},
+		{Name: "error_description", Value: "\"ok\""},
+	})
+	if err != nil || a.ErrorCode != "0" || a.Token != "t1" || a.SecurityToken != "s1" || a.ErrorDesc != "ok" {
+		t.Fatalf("cookies: %+v %v", a, err)
+	}
+	// nothing at all is an error that says what came back
+	if _, err := readAnswer(502, nil, nil); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+		t.Fatalf("empty: %v", err)
 	}
 }
 
