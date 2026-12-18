@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alist-org/alist/v3/internal/driver"
+	log "github.com/sirupsen/logrus"
 )
 
 // In-page sign-in (driver.Login). "qr": scan the QR code with the Tianyi
@@ -121,7 +122,7 @@ func (f *qrLogin) set(step driver.LoginStep, err error) {
 
 func (f *qrLogin) poll(ctx context.Context) {
 	defer close(f.done)
-	failures := 0
+	failures, last := 0, qrStateWaiting
 	for {
 		select {
 		case <-ctx.Done():
@@ -129,6 +130,13 @@ func (f *qrLogin) poll(ctx context.Context) {
 		case <-time.After(qrPollInterval):
 		}
 		status, redirect, err := f.d.qrState(ctx, f.p)
+		if err == nil && status != last {
+			// states only: no tokens or links
+			log.Debugf("189pc: QR sign-in state %d -> %d", last, status)
+			last = status
+		} else if err != nil {
+			log.Debugf("189pc: QR sign-in poll failed: %v", err)
+		}
 		if ctx.Err() != nil {
 			return
 		}

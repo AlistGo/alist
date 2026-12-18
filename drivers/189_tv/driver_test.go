@@ -52,8 +52,6 @@ type cloudTV struct {
 	mu              sync.Mutex
 	authorized      bool
 	qrRequests      int
-	qrPollFailure   bool // reject the next QR poll
-	qrRejectAll     bool // reject every QR poll
 	qrPolls         int
 	merges          int
 	exchangedToken  string
@@ -133,8 +131,8 @@ func (s *cloudTV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.t.Error("QR poll did not use the current UUID")
 		}
 		s.qrPolls++
-		if s.qrPollFailure || s.qrRejectAll {
-			s.qrPollFailure = false
+		// like the provider: this error until the code is confirmed
+		if !s.authorized {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"res_code":"QrCodeRollLoginFail","res_message":"qrCodeRollLogin() - QrCodeRollLoginFail"}`)
@@ -409,9 +407,9 @@ func TestQRLoginOnStoragePage(t *testing.T) {
 		step.URL != loginURL || step.QRCode != loginURL || !bytes.HasPrefix(step.QRImage, []byte("\x89PNG")) {
 		t.Fatalf("unexpected first step %+v", step)
 	}
-	// unconfirmed polls keep the QR code
-	step, err = waitStep(t, m, loginID, target, func(driver.LoginStep, error) bool { _, polls := s.counts(); return polls >= 2 })
-	if err != nil || step.State != driver.LoginStatePending || step.Prompt != "scan_qr" {
+	// unconfirmed polls (answered QrCodeRollLoginFail) keep the QR code
+	step, err = waitStep(t, m, loginID, target, func(driver.LoginStep, error) bool { _, polls := s.counts(); return polls >= 3 })
+	if err != nil || step.State != driver.LoginStatePending || step.Prompt != "scan_qr" || step.QRCode != loginURL {
 		t.Fatalf("unconfirmed sign-in: %+v %v", step, err)
 	}
 	s.mu.Lock()
@@ -455,43 +453,6 @@ func TestQRLoginOnStoragePage(t *testing.T) {
 	defer s.mu.Unlock()
 	if s.qrRequests != 1 || s.merges != 1 || s.familyRequests != 0 {
 		t.Fatalf("login lifecycle: qr=%d exchange=%d family=%d", s.qrRequests, s.merges, s.familyRequests)
-	}
-}
-
-func TestRejectedQRChallengeIsReplaced(t *testing.T) {
-	s := setup(t)
-	s.mu.Lock()
-	s.qrPollFailure = true
-	s.mu.Unlock()
-	m, loginID, target, _ := startLogin(t)
-	step, err := waitStep(t, m, loginID, target, func(step driver.LoginStep, err error) bool {
-		return err != nil || step.URL != loginURL
-	})
-	if err != nil || step.State != driver.LoginStatePending || step.URL != loginURL+"?challenge=2" || step.QRCode != step.URL {
-		t.Fatalf("rejected QR challenge was not replaced: %+v %v", step, err)
-	}
-	s.mu.Lock()
-	s.authorized = true
-	s.mu.Unlock()
-	step, err = waitStep(t, m, loginID, target, func(step driver.LoginStep, err error) bool { return err != nil || step.State == driver.LoginStateDone })
-	if err != nil || step.State != driver.LoginStateDone {
-		t.Fatalf("replacement QR challenge could not complete login: %+v %v", step, err)
-	}
-	if result, _ := m.Claim(loginID, target); result["access_token"] != "tv-token" {
-		t.Fatal("replacement QR login did not return the token")
-	}
-
-	// a provider that keeps rejecting QR codes ends the sign-in
-	s.mu.Lock()
-	s.qrRejectAll, s.authorized, s.qrRequests = true, false, 0
-	s.mu.Unlock()
-	m, loginID, target, _ = startLogin(t)
-	step, err = waitStep(t, m, loginID, target, func(_ driver.LoginStep, err error) bool { return err != nil })
-	if step.State != "" || !strings.Contains(err.Error(), "QR code expired") {
-		t.Fatalf("endless QR rejections: %+v %v", step, err)
-	}
-	if qr, _ := s.counts(); qr != 10 {
-		t.Fatalf("requested %d QR codes", qr)
 	}
 }
 
