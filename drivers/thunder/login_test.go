@@ -3,6 +3,7 @@ package thunder
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/alist-org/alist/v3/internal/driver"
 	"github.com/alist-org/alist/v3/internal/storagelogin"
+	"github.com/alist-org/alist/v3/pkg/utils"
 )
 
 // xunleiFake answers the sign-in endpoints: the core login asks for a review
@@ -18,14 +20,18 @@ import (
 type xunleiFake struct {
 	mu          sync.Mutex
 	needReview  bool
-	reviewed    bool
+	reviewURL   string // the review page Xunlei names
+	smsSent     int
+	smsFail     bool // sendsms refuses (an image captcha first, say)
 	needCaptcha bool
 	creditKeys  []string // credit keys the core login received
 	captchas    []string // captcha tokens shield/captcha/init received
 }
 
 const (
-	reviewURL    = "https://i.xunlei.com/review?token=abc"
+	smsReviewURL = "https://i.xunlei.com/xlcaptcha/vertifyPhone.html?appid=22011&appName=ANDROID-com.xunlei.downloadprovider&mobile=138****1111&userID=42&event=login3&smsEvent=34&platformVersion=10"
+	picReviewURL = "https://i.xunlei.com/xlcaptcha/pic.html?event=login3&appid=40"
+	passedKey    = "credit-passed"
 	captchaURL   = "https://user.xunlei.com/captcha?captcha_token=issued"
 	solvedToken  = "ck0.solved"
 	freshCaptcha = "ck0.fresh"
@@ -43,11 +49,43 @@ func (f *xunleiFake) handle(path string, w http.ResponseWriter, r *http.Request)
 			writeJSON(w, map[string]any{"error": "password_error", "error_code": 6})
 			return
 		}
-		if f.needReview && !(f.reviewed && req.Creditkey == "credit-1") {
-			writeJSON(w, map[string]any{"error": "review_panel", "creditkey": "credit-1", "reviewurl": reviewURL})
+		if f.needReview && req.Creditkey != passedKey {
+			writeJSON(w, map[string]any{"error": "review_panel", "creditkey": "credit-1", "reviewurl": f.reviewURL})
 			return
 		}
 		writeJSON(w, CoreLoginResp{SessionID: "sid-1", UserID: "u1"})
+	case "/xluser.core.login/v3/sendsms":
+		q := r.URL.Query()
+		sign := q.Get("devicesign")
+		if !strings.HasPrefix(sign, "div101.") || q.Get("csrf_token") != utils.GetMD5EncodeStr(sign[:32]) ||
+			q.Get("creditkey") != "credit-1" || q.Get("smsEvent") != "34" || q.Get("mobile") != "138****1111" || q.Get("userID") != "42" {
+			fmt.Fprint(w, `jQuery1({"errorCode":"2","errorDesc":"bad request"})`)
+			return
+		}
+		if f.smsFail {
+			fmt.Fprint(w, `jQuery1({"errorCode":"11","errorDesc":"image captcha required"})`)
+			return
+		}
+		f.smsSent++
+		fmt.Fprint(w, `jQuery1({"errorCode":"0","token":"sms-token"})`)
+	case "/xluser.core.login/v3/checksms":
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		result := "1"
+		if r.FormValue("token") == "sms-token" && r.FormValue("smsCode") == "123456" && r.FormValue("creditkey") == "credit-1" {
+			result = "0"
+			http.SetCookie(w, &http.Cookie{Name: "securitytoken", Value: "sec-1"})
+		}
+		http.SetCookie(w, &http.Cookie{Name: "blogresult", Value: result})
+	case "/credit/v1/report":
+		q := r.URL.Query()
+		if q.Get("data") == "sec-1" && q.Get("result") == "0" && q.Get("type") == "sms" && q.Get("userid") == "42" {
+			fmt.Fprint(w, `jQuery2({"code":200,"creditkey":"`+passedKey+`"})`)
+			return
+		}
+		fmt.Fprint(w, `jQuery2({"code":400,"msg":"bad report"})`)
 	case "/v1/shield/captcha/init":
 		var req CaptchaTokenRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -67,7 +105,12 @@ func (f *xunleiFake) handle(path string, w http.ResponseWriter, r *http.Request)
 func startFake(t *testing.T, f *xunleiFake) {
 	ms := newMockServer()
 	ms.handler = f.handle
-	t.Cleanup(ms.Close)
+	prevHost := reviewHost
+	reviewHost = ms.server.URL
+	t.Cleanup(func() {
+		reviewHost = prevHost
+		ms.Close()
+	})
 }
 
 func formOf(t *testing.T, v any) []byte {
@@ -79,7 +122,7 @@ func formOf(t *testing.T, v any) []byte {
 }
 
 func TestThunderLoginReviewThenCaptcha(t *testing.T) {
-	fake := &xunleiFake{needReview: true, needCaptcha: true}
+	fake := &xunleiFake{needReview: true, reviewURL: smsReviewURL, needCaptcha: true}
 	startFake(t, fake)
 	ctx := context.Background()
 	m := storagelogin.NewManager()
@@ -98,28 +141,26 @@ func TestThunderLoginReviewThenCaptcha(t *testing.T) {
 		t.Fatalf("wrong password: %v", err)
 	}
 
-	// the review page comes first, with a Continue button
+	// the review: the driver texts the code and asks for it
 	id, step, err := m.Start(ctx, tgt, &Thunder{}, "password", formOf(t, add))
-	if err != nil || step.State != driver.LoginStateInput || step.Prompt != "verify_sign_in" || len(step.Inputs) != 0 ||
-		!strings.HasPrefix(step.URL, reviewURL+"&deviceid=div101.") {
-		t.Fatalf("review step: %+v %v", step, err)
+	if err != nil || step.State != driver.LoginStateInput || step.Prompt != "enter_sms_code" ||
+		step.Params["phone"] != "138****1111" || len(step.Inputs) != 1 || step.Inputs[0].Name != "code" || fake.smsSent != 1 {
+		t.Fatalf("review step: %+v %v (sent %d)", step, err, fake.smsSent)
 	}
-	// polling keeps the step without calling Xunlei
+	// polling neither texts nor signs in
 	calls := len(fake.creditKeys)
-	if step, err = m.Step(ctx, id, tgt, nil); err != nil || step.URL == "" || len(fake.creditKeys) != calls {
+	if step, err = m.Step(ctx, id, tgt, nil); err != nil || step.Prompt != "enter_sms_code" || len(fake.creditKeys) != calls || fake.smsSent != 1 {
 		t.Fatalf("poll: %+v %v", step, err)
 	}
-	// continue before the review is done: same step and an error
-	if step, err = m.Step(ctx, id, tgt, map[string]string{}); err == nil || step.Prompt != "verify_sign_in" || len(step.Inputs) != 0 {
-		t.Fatalf("early continue: %+v %v", step, err)
+	// an early resend is refused, a wrong code keeps the step
+	if step, err = m.Step(ctx, id, tgt, map[string]string{"action": "resend"}); err == nil || !strings.Contains(err.Error(), "wait") || fake.smsSent != 1 {
+		t.Fatalf("early resend: %+v %v", step, err)
 	}
-	if fake.creditKeys[len(fake.creditKeys)-1] != "credit-1" {
-		t.Fatalf("the retry did not send the credit key: %v", fake.creditKeys)
+	if step, err = m.Step(ctx, id, tgt, map[string]string{"code": "000000"}); err == nil || step.Prompt != "enter_sms_code" || len(fake.creditKeys) != calls {
+		t.Fatalf("wrong code: %+v %v", step, err)
 	}
-
-	// reviewed: the captcha follows and asks for the token
-	fake.reviewed = true
-	step, err = m.Step(ctx, id, tgt, map[string]string{})
+	// the right code: the passed credit key signs in, and the captcha follows
+	step, err = m.Step(ctx, id, tgt, map[string]string{"code": " 123 456 "})
 	if err != nil || step.State != driver.LoginStateInput || step.URL != captchaURL ||
 		len(step.Inputs) != 1 || step.Inputs[0].Name != "captcha_token" {
 		t.Fatalf("captcha step: %+v %v", step, err)
@@ -178,12 +219,72 @@ func TestThunderLoginWithoutVerification(t *testing.T) {
 }
 
 func TestThunderInitVerificationErrorsArePlain(t *testing.T) {
-	for _, fake := range []*xunleiFake{{needReview: true}, {needCaptcha: true}} {
+	for _, fake := range []*xunleiFake{{needReview: true, reviewURL: picReviewURL}, {needCaptcha: true}} {
 		startFake(t, fake)
 		x := newTestThunder("thunder-init-verify")
 		err := x.Init(context.Background())
 		if err == nil || strings.ContainsAny(err.Error(), "<>") || !strings.Contains(err.Error(), "sign in on the storage page") {
 			t.Fatalf("Init error: %v", err)
+		}
+	}
+}
+
+// When the driver cannot text the code, the page shows the documented
+// console steps and takes the credit key back.
+func TestThunderLoginManualReview(t *testing.T) {
+	for _, fake := range []*xunleiFake{
+		{needReview: true, reviewURL: picReviewURL},                // not an SMS review
+		{needReview: true, reviewURL: smsReviewURL, smsFail: true}, // sendsms refuses
+		{needReview: true, reviewURL: smsReviewURL},                // the admin picks it
+	} {
+		startFake(t, fake)
+		ctx := context.Background()
+		m := storagelogin.NewManager()
+		tgt := storagelogin.Target{Owner: "dev", Driver: "Thunder"}
+		add := newTestThunder("thunder-manual").Addition
+		id, step, err := m.Start(ctx, tgt, &Thunder{}, "password", formOf(t, add))
+		if step.Prompt == "enter_sms_code" {
+			step, err = m.Step(ctx, id, tgt, map[string]string{"action": "manual_review"})
+		}
+		if fake.smsFail != (err != nil) {
+			t.Fatalf("error: %v", err)
+		}
+		if step.Prompt != "xunlei_review_console" || step.URL != reviewConsolePage || len(step.Inputs) != 1 ||
+			step.Inputs[0].Name != "credit_key" || !strings.HasPrefix(step.Copy, "reviewCb({") {
+			t.Fatalf("manual step: %+v", step)
+		}
+		var data reviewData
+		if err := json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(step.Copy, "reviewCb("), ")")), &data); err != nil ||
+			data.CreditKey != "credit-1" || !strings.HasPrefix(data.ReviewURL, fake.reviewURL+"&deviceid=div101.") ||
+			data.DeviceSign != data.DeviceID || !strings.HasPrefix(data.DeviceSign, "div101.") {
+			t.Fatalf("console command: %s %v", step.Copy, err)
+		}
+		// an empty key retries with the current one: still under review
+		if step, err = m.Step(ctx, id, tgt, map[string]string{"credit_key": ""}); err == nil || step.State != driver.LoginStateInput {
+			t.Fatalf("empty key: %+v %v", step, err)
+		}
+		if step.Prompt != "xunlei_review_console" {
+			step, _ = m.Step(ctx, id, tgt, map[string]string{"action": "manual_review"})
+		}
+		// the console line the page prints is accepted
+		line := "VERTIFY_SUCC_FUNC {code: 200, creditkey: '" + passedKey + "', type: 'sms'}"
+		step, err = m.Step(ctx, id, tgt, map[string]string{"credit_key": line})
+		if err != nil || step.State != driver.LoginStateDone {
+			t.Fatalf("pasted key: %+v %v", step, err)
+		}
+	}
+}
+
+func TestParseCreditKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"ck0.abc":     "ck0.abc",
+		` "ck0.abc" `: "ck0.abc",
+		`VERTIFY_SUCC_FUNC {code: 200, creditkey: 'ck0.abc'}`: "ck0.abc",
+		`{"creditkey":"ck0.abc","code":200}`:                  "ck0.abc",
+		"":                                                    "",
+	} {
+		if got := parseCreditKey(in); got != want {
+			t.Errorf("parseCreditKey(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
