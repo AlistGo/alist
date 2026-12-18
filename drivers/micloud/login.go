@@ -27,19 +27,19 @@ const (
 )
 
 var (
-	ErrQRExpired       = errors.New("小米登录二维码已过期，请重新生成")
-	ErrQRCanceled      = errors.New("小米扫码登录已取消")
-	errInvalidSession  = errors.New("小米云盘登录凭据已失效，请重新登录")
-	errVerification    = errors.New("小米账号需要额外验证，请先在小米官方页面完成验证，再重新授权")
-	errDriveDenied     = errors.New("小米账号已登录，但小米云盘未授权访问文件。请在 i.mi.com 确认可打开云盘并完成安全验证，再重新授权")
-	errLoginRejected   = errors.New("小米账号未接受当前登录凭据（70016），请在存储设置中重新扫码或使用短信登录")
-	errInvalidResponse = errors.New("小米云盘响应格式异常")
-	errTransport       = errors.New("无法连接小米云盘，请稍后重试")
+	ErrQRExpired       = errors.New("the Xiaomi QR code expired, start the sign-in again")
+	ErrQRCanceled      = errors.New("the sign-in was canceled on the phone, start the sign-in again")
+	errInvalidSession  = errors.New("the Xiaomi Cloud sign-in is no longer valid: edit the storage and sign in again")
+	errVerification    = errors.New("the Xiaomi account needs extra verification: complete it on Xiaomi's website, then sign in again")
+	errDriveDenied     = errors.New("signed in to the Xiaomi account, but Xiaomi Cloud denied file access: open the cloud drive on i.mi.com, complete the security check, then sign in again")
+	errLoginRejected   = errors.New("the Xiaomi account rejected the saved credentials (70016): edit the storage and sign in again with a QR code or SMS")
+	errInvalidResponse = errors.New("unexpected response from Xiaomi Cloud")
+	errTransport       = errors.New("cannot reach Xiaomi Cloud, try again later")
 )
 
 type Credentials struct {
-	UserID            string `json:"user_id" help:"Sign in with a QR code or SMS, or enter the Xiaomi account ID and pass token."`
-	PassToken         string `json:"pass_token" type:"text" help:"Private long-lived Xiaomi login token. Leave blank when using QR or SMS sign-in."`
+	UserID            string `json:"user_id" help:"Filled in when you sign in with a QR code or SMS on this page. You can also enter the Xiaomi account ID and pass token yourself."`
+	PassToken         string `json:"pass_token" type:"text" help:"Private long-lived Xiaomi sign-in token, filled in by the QR code or SMS sign-in. Leave it blank when you sign in on this page."`
 	ServiceToken      string `json:"service_token" ignore:"true"`
 	ServiceSLH        string `json:"service_slh,omitempty" ignore:"true"`
 	ServicePH         string `json:"service_ph,omitempty" ignore:"true"`
@@ -125,6 +125,7 @@ type authResult struct {
 	CaptchaURL                      string
 	NotificationURL                 string
 	Sign                            string `json:"_sign"`
+	Desc                            string `json:"desc"`
 	QS, Callback, ServiceParam, SID string
 	Data                            struct {
 		Status, VCodeLen, WT int
@@ -145,8 +146,7 @@ func (a *accountFlow) request(ctx context.Context, endpoint string, form url.Val
 		return result, errInvalidResponse
 	}
 	if req.URL.Host != "i.mi.com" {
-		req.AddCookie(&http.Cookie{Name: "deviceId", Value: a.credentials.DeviceID})
-		req.AddCookie(&http.Cookie{Name: "pass_ua", Value: "web"})
+		a.deviceCookies(req)
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		req.Header.Set("Origin", accountURL)
 		req.Header.Set("Referer", accountURL+"/")
@@ -187,6 +187,32 @@ func (a *accountFlow) request(ctx context.Context, endpoint string, form url.Val
 		}
 	}
 	return result, nil
+}
+
+// deviceCookies sends the device cookies. With a cookie jar (the SMS
+// sign-in keeps Xiaomi's cookies like a browser), they go in the jar once,
+// so a value Xiaomi sets later replaces them instead of being sent twice.
+func (a *accountFlow) deviceCookies(req *http.Request) {
+	cookies := []*http.Cookie{{Name: "deviceId", Value: a.credentials.DeviceID}, {Name: "pass_ua", Value: "web"}}
+	if a.client.Jar == nil {
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		return
+	}
+	have := map[string]bool{}
+	for _, c := range a.client.Jar.Cookies(req.URL) {
+		have[c.Name] = true
+	}
+	var add []*http.Cookie
+	for _, c := range cookies {
+		if !have[c.Name] {
+			add = append(add, c)
+		}
+	}
+	if len(add) > 0 {
+		a.client.Jar.SetCookies(req.URL, add)
+	}
 }
 
 // Challenge URLs can contain signed callbacks. Never include one in a

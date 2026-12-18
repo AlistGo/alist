@@ -110,7 +110,7 @@ func (d *driveSession) request(ctx context.Context, method, endpoint string, bod
 	case resp.StatusCode == http.StatusForbidden && result.Code == "fileTaskDuplicated":
 		return errTaskDuplicated
 	case result.Code == "userNotLogin":
-		return fmt.Errorf("WPS userNotLogin (HTTP %d): please scan the QR code again or update the Cookie", resp.StatusCode)
+		return fmt.Errorf("WPS userNotLogin (HTTP %d): the sign-in expired, edit this storage and sign in again on the storage page, or update the Cookie", resp.StatusCode)
 	case result.Code != "" && result.Code != "ok":
 		if len(result.Code) > 64 || strings.ContainsAny(result.Code, " <>\r\n\t;=/") {
 			return fmt.Errorf("WPS request failed (HTTP %d)", resp.StatusCode)
@@ -138,7 +138,7 @@ func (w *Wps) Init(ctx context.Context) error {
 	d.Cookie = strings.TrimSpace(d.Cookie)
 	d.CustomUA = strings.TrimSpace(d.CustomUA)
 	if d.Cookie == "" {
-		return errors.New("WPS: scan the QR code or enter a Cookie")
+		return errors.New("WPS: not signed in, edit this storage and sign in with the WPS QR code on the storage page, or enter a Cookie")
 	}
 	if d.client == nil {
 		d.client = newClient()

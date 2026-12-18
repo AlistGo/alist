@@ -15,8 +15,12 @@ import (
 	"github.com/google/uuid"
 )
 
-var errInvalidAccess = errors.New("189pc: invalid access token")
-var errLoginExpired = errors.New("天翼云盘登录已过期，请再次保存存储并重新登录")
+var (
+	errInvalidAccess   = errors.New("189pc: invalid access token")
+	errNotSignedIn     = errors.New("not signed in to 189 Cloud: edit the storage and sign in on the storage page, or enter the username and password")
+	errLoginExpired    = errors.New("189 Cloud sign-in expired: edit the storage and sign in again on the storage page")
+	errCaptchaRequired = errors.New("189 Cloud asks for a captcha: edit the storage and sign in on the storage page")
+)
 
 func sessionExpired(body []byte) bool {
 	return bytes.Contains(body, []byte("userSessionBO is null")) ||
@@ -24,32 +28,28 @@ func sessionExpired(body []byte) bool {
 		bytes.Contains(body, []byte("session expired"))
 }
 
+func tokenPair(access, refresh string) string { return access + "\x00" + refresh }
+
+// initAuth restores the saved session or signs in with the password. It never
+// starts an interactive sign-in: that runs on the storage page (login.go).
 func (y *Cloud189PC) initAuth(ctx context.Context) error {
 	y.authMu.Lock()
 	defer y.authMu.Unlock()
-	if y.LoginType == "" {
-		y.LoginType = "password"
-	}
-	// 编辑账号或切换登录方式时，不能继续使用旧账号的令牌或验证码。
-	identity := y.LoginType
-	if y.LoginType == "password" {
-		identity += utils.GetMD5EncodeStr(y.Username + "\x00" + y.Password)
-	}
-	if y.identity != "" && y.identity != identity {
-		y.loginParam, y.qrParam = nil, nil
+	// Tokens of the previous account must not be used after the username or
+	// password changed, unless new tokens (from a sign-in on the storage
+	// page) came with the change.
+	identity := utils.GetMD5EncodeStr(y.Username + "\x00" + y.Password)
+	if y.identity != "" && y.identity != identity && tokenPair(y.AccessToken, y.RefreshToken) == y.tokens {
 		y.AccessToken, y.RefreshToken = "", ""
 	}
 	y.identity = identity
+	y.tokens = tokenPair(y.AccessToken, y.RefreshToken)
 	y.tokenInfo.Store(nil)
 	if y.AccessToken != "" || y.RefreshToken != "" {
-		y.loginParam, y.qrParam = nil, nil
 		return y.restoreSession(ctx)
 	}
-	if y.LoginType == "qrcode" {
-		return y.loginByQRCode(ctx)
-	}
 	if y.Username == "" || y.Password == "" {
-		return errors.New("请填写天翼云盘账号和密码，或选择扫码登录")
+		return errNotSignedIn
 	}
 	return y.loginByPassword(ctx)
 }
@@ -64,7 +64,7 @@ func (y *Cloud189PC) sessionRequest(ctx context.Context, method, key, value stri
 	}
 	res, err := req.Execute(method, API_URL+"/getSessionForPC.action")
 	if err != nil {
-		// 不把带令牌的完整 URL 写入存储状态或日志。
+		// keep the URL with the token out of the storage status and logs
 		var u *url.Error
 		if errors.As(err, &u) {
 			err = u.Err
@@ -120,13 +120,16 @@ func (y *Cloud189PC) saveTokens(access, refresh string) error {
 		return nil
 	}
 	y.AccessToken, y.RefreshToken = access, refresh
+	y.tokens = tokenPair(access, refresh)
 	if y.ID != 0 {
 		return op.SaveDriverStorage(y)
 	}
 	return nil
 }
 
-// 并发请求只刷新一次。同一组令牌最多尝试一次续期，避免服务端持续拒绝时递归重试。
+// refreshSession renews the session once for concurrent requests. A token
+// pair is renewed at most once, so a provider that keeps rejecting it does
+// not cause a retry loop.
 func (y *Cloud189PC) refreshSession(ctx context.Context, previous *AppSessionResp) error {
 	if y.ref != nil {
 		return y.ref.refreshSession(ctx, previous)
@@ -169,15 +172,16 @@ func (y *Cloud189PC) restoreSession(ctx context.Context) error {
 			if result.RefreshToken == "" {
 				result.RefreshToken = y.RefreshToken
 			}
-			// 刷新令牌可能已轮换，先持久化，再请求会话。
+			// the refresh token may have rotated: save it before the session request
 			if err := y.saveTokens(result.AccessToken, result.RefreshToken); err != nil {
 				return err
 			}
 			return y.sessionRequest(ctx, http.MethodGet, "accessToken", y.AccessToken)
 		}
 	}
-	// 仅在服务端确认令牌失效时清理，网络故障保留原令牌。
-	passwordLogin := y.LoginType == "password" && y.Username != "" && y.Password != ""
+	// The provider rejected the tokens (a network failure returned above and
+	// keeps them): clear them and sign in with the password if there is one.
+	passwordLogin := y.Username != "" && y.Password != ""
 	if !passwordLogin {
 		y.SetStatus(errLoginExpired.Error())
 	}
@@ -228,7 +232,7 @@ func (y *Cloud189PC) startKeepAlive() {
 			case <-ticker.C:
 				if err := y.keepAlive(ctx); err != nil && ctx.Err() == nil {
 					utils.Log.Warnf("189pc: keep alive failed: %v", err)
-					if errors.Is(err, errLoginExpired) {
+					if errors.Is(err, errLoginExpired) || errors.Is(err, errCaptchaRequired) {
 						return
 					}
 				}

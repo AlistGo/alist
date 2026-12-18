@@ -6,7 +6,7 @@ import (
 )
 
 type Addition struct {
-	Cookie string `json:"cookie" required:"false" help:"留空并保存即可展示夸克扫码登录二维码（扫码确认后自动获取并保存 Cookie；UC 驱动仍需填写 Cookie）"`
+	Cookie string `json:"cookie" required:"false" help:"Quark: sign in with the QR code on this page to fill it in, or paste the Cookie of a signed-in pan.quark.cn browser session. UC: paste the Cookie of a signed-in drive.uc.cn browser session."`
 	driver.RootID
 	OrderBy               string `json:"order_by" type:"select" options:"none,file_type,file_name,updated_at" default:"none"`
 	OrderDirection        string `json:"order_direction" type:"select" options:"asc,desc" default:"asc"`

@@ -2,7 +2,6 @@ package quark
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -46,8 +45,8 @@ type QuarkOrUC struct {
 	// cookieMu 保护 Cookie 的快照、被动更新和客户端初始化
 	cookieMu sync.Mutex
 
-	qrMu            sync.Mutex
-	qrCancel        context.CancelFunc
+	// qrClientFactory and qrPollInterval are test seams for the QR sign-in
+	// flow (see login_flow.go).
 	qrClientFactory func() *QRClient
 	qrPollInterval  time.Duration
 }
@@ -61,11 +60,44 @@ func (d *QuarkOrUC) GetAddition() driver.Additional {
 }
 
 func (d *QuarkOrUC) Init(ctx context.Context) error {
-	d.stopQRPollLoop()
-	if d.config.Name == "Quark" && strings.TrimSpace(d.Cookie) == "" {
-		return d.initWithQRLogin(ctx)
+	// Init never signs in interactively: the QR sign-in runs on the storage
+	// page (driver.Login, see login_flow.go) and saves the Cookie.
+	if strings.TrimSpace(d.Cookie) == "" {
+		return d.signInError("")
 	}
-	return d.completeAuthenticatedInit(ctx)
+	err := d.completeAuthenticatedInit(ctx)
+	if isAuthError(err) {
+		return d.signInError(err.Error())
+	}
+	return err
+}
+
+// signInError tells the admin how to give the storage working credentials.
+func (d *QuarkOrUC) signInError(reason string) error {
+	var msg string
+	switch {
+	case d.config.Name == "Quark" && reason == "":
+		msg = "Quark is not signed in: edit the storage and sign in with the QR code on the storage page, or enter a Cookie"
+	case d.config.Name == "Quark":
+		msg = "the Quark Cookie is invalid or expired: edit the storage and sign in again with the QR code on the storage page, or enter a new Cookie"
+	case reason == "":
+		msg = "UC needs a Cookie: edit the storage and enter the Cookie of a signed-in drive.uc.cn browser session"
+	default:
+		msg = "the UC Cookie is invalid or expired: edit the storage and enter a new Cookie of a signed-in drive.uc.cn browser session"
+	}
+	if reason != "" {
+		msg += " (" + reason + ")"
+	}
+	return errors.New(msg)
+}
+
+// isAuthError reports whether the provider rejected the Cookie.
+func isAuthError(err error) bool {
+	var pe *providerError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	return pe.HTTPStatus == http.StatusUnauthorized || pe.Status == http.StatusUnauthorized || pe.Code == 31001
 }
 
 func (d *QuarkOrUC) completeAuthenticatedInit(ctx context.Context) error {
@@ -99,117 +131,7 @@ func (d *QuarkOrUC) completeAuthenticatedInit(ctx context.Context) error {
 	return err
 }
 
-func (d *QuarkOrUC) stopQRPollLoop() {
-	d.qrMu.Lock()
-	cancel := d.qrCancel
-	d.qrCancel = nil
-	d.qrMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-func (d *QuarkOrUC) initWithQRLogin(ctx context.Context) error {
-	factory := d.qrClientFactory
-	if factory == nil {
-		factory = NewQRClient
-	}
-	client := factory()
-	qrURL, err := client.Start(ctx)
-	if err != nil {
-		return err
-	}
-	qrPNG, err := EncodeQRPNG(qrURL)
-	if err != nil {
-		return errors.New("无法生成夸克登录二维码")
-	}
-
-	pollCtx, cancel := context.WithTimeout(context.Background(), QRDuration)
-	d.qrMu.Lock()
-	if d.qrCancel != nil {
-		d.qrCancel()
-	}
-	d.qrCancel = cancel
-	d.qrMu.Unlock()
-
-	go d.runQRPollLoop(pollCtx, cancel, client)
-
-	return fmt.Errorf(
-		`请使用夸克 App 扫码登录（扫码确认后自动生效）：<br/><img src="data:image/png;base64,%s" style="width:200px;height:200px;background:#fff;padding:8px;border-radius:8px;margin-top:6px;"/>`,
-		base64.StdEncoding.EncodeToString(qrPNG),
-	)
-}
-
-func (d *QuarkOrUC) runQRPollLoop(ctx context.Context, cancel context.CancelFunc, client *QRClient) {
-	defer cancel()
-	interval := d.qrPollInterval
-	if interval <= 0 {
-		interval = QRPollDelay
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				d.Storage.SetStatus("夸克扫码登录已过期，请点击编辑后直接保存以刷新二维码")
-				op.MustSaveDriverStorage(d)
-			}
-			return
-		case <-ticker.C:
-			status, cookieStr, err := client.Poll(ctx)
-			if err != nil {
-				if status == "waiting" {
-					continue
-				}
-				if ctx.Err() == nil {
-					d.Storage.SetStatus(err.Error())
-					op.MustSaveDriverStorage(d)
-				}
-				return
-			}
-			switch status {
-			case "waiting":
-				continue
-			case "expired":
-				d.Storage.SetStatus("夸克扫码登录已过期，请点击编辑后直接保存以刷新二维码")
-				op.MustSaveDriverStorage(d)
-				return
-			case "authorized":
-				if err := client.CheckMount(ctx, cookieStr, strings.TrimSpace(d.RootFolderID)); err != nil {
-					if ctx.Err() == nil {
-						d.Storage.SetStatus(err.Error())
-						op.MustSaveDriverStorage(d)
-					}
-					return
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				d.cookieMu.Lock()
-				d.Cookie = cookieStr
-				d.cookieMu.Unlock()
-				if err := d.completeAuthenticatedInit(ctx); err != nil {
-					if ctx.Err() == nil {
-						d.Storage.SetStatus(err.Error())
-						op.MustSaveDriverStorage(d)
-					}
-					return
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				d.Storage.SetStatus(op.WORK)
-				op.MustSaveDriverStorage(d)
-				return
-			}
-		}
-	}
-}
-
 func (d *QuarkOrUC) Drop(ctx context.Context) error {
-	d.stopQRPollLoop()
 	return nil
 }
 

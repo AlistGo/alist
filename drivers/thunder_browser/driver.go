@@ -3,7 +3,6 @@ package thunder_browser
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -53,24 +52,13 @@ func (x *ThunderBrowser) Init(ctx context.Context) (err error) {
 
 	// 初始化所需参数
 	if x.XunLeiBrowserCommon == nil {
+		common := x.Addition.newCommon()
+		common.refreshCTokenCk = func(token string) {
+			x.CaptchaToken = token
+			op.MustSaveDriverStorage(x)
+		}
 		x.XunLeiBrowserCommon = &XunLeiBrowserCommon{
-			Common: &Common{
-				client:            base.NewRestyClient(),
-				Algorithms:        Algorithms,
-				DeviceID:          utils.GetMD5EncodeStr(x.Username + x.Password),
-				ClientID:          ClientID,
-				ClientSecret:      ClientSecret,
-				ClientVersion:     ClientVersion,
-				PackageName:       PackageName,
-				UserAgent:         BuildCustomUserAgent(utils.GetMD5EncodeStr(x.Username+x.Password), PackageName, SdkVersion, ClientVersion, PackageName),
-				DownloadUserAgent: DownloadUserAgent,
-				UseVideoUrl:       x.UseVideoUrl,
-				RemoveWay:         x.Addition.RemoveWay,
-				refreshCTokenCk: func(token string) {
-					x.CaptchaToken = token
-					op.MustSaveDriverStorage(x)
-				},
-			},
+			Common: common,
 			refreshTokenFunc: func() error {
 				// 通过RefreshToken刷新
 				token, err := x.RefreshToken(x.TokenResp.RefreshToken)
@@ -78,7 +66,7 @@ func (x *ThunderBrowser) Init(ctx context.Context) (err error) {
 					// 重新登录
 					token, err = x.Login(x.Username, x.Password)
 					if err != nil {
-						x.GetStorage().SetStatus(fmt.Sprintf("%+v", err.Error()))
+						x.GetStorage().SetStatus(err.Error())
 						op.MustSaveDriverStorage(x)
 					}
 				}
@@ -156,45 +144,12 @@ func (x *ThunderBrowserExpert) Init(ctx context.Context) (err error) {
 	identity := x.GetIdentity()
 	if identity != x.identity || !x.IsLogin() {
 		x.identity = identity
-		x.XunLeiBrowserCommon = &XunLeiBrowserCommon{
-			Common: &Common{
-				client: base.NewRestyClient(),
-				DeviceID: func() string {
-					if len(x.DeviceID) != 32 {
-						if x.LoginType == "user" {
-							return utils.GetMD5EncodeStr(x.Username + x.Password)
-						}
-						return utils.GetMD5EncodeStr(x.ExpertAddition.RefreshToken)
-					}
-					return x.DeviceID
-				}(),
-				ClientID:      x.ClientID,
-				ClientSecret:  x.ClientSecret,
-				ClientVersion: x.ClientVersion,
-				PackageName:   x.PackageName,
-				UserAgent: func() string {
-					if x.ExpertAddition.UserAgent != "" {
-						return x.ExpertAddition.UserAgent
-					}
-					if x.LoginType == "user" {
-						return BuildCustomUserAgent(utils.GetMD5EncodeStr(x.Username+x.Password), x.PackageName, SdkVersion, x.ClientVersion, x.PackageName)
-					}
-					return BuildCustomUserAgent(utils.GetMD5EncodeStr(x.ExpertAddition.RefreshToken), x.PackageName, SdkVersion, x.ClientVersion, x.PackageName)
-				}(),
-				DownloadUserAgent: func() string {
-					if x.ExpertAddition.DownloadUserAgent != "" {
-						return x.ExpertAddition.DownloadUserAgent
-					}
-					return DownloadUserAgent
-				}(),
-				UseVideoUrl: x.UseVideoUrl,
-				RemoveWay:   x.ExpertAddition.RemoveWay,
-				refreshCTokenCk: func(token string) {
-					x.CaptchaToken = token
-					op.MustSaveDriverStorage(x)
-				},
-			},
+		common := x.ExpertAddition.newCommon()
+		common.refreshCTokenCk = func(token string) {
+			x.CaptchaToken = token
+			op.MustSaveDriverStorage(x)
 		}
+		x.XunLeiBrowserCommon = &XunLeiBrowserCommon{Common: common}
 
 		if x.ExpertAddition.CaptchaToken != "" {
 			x.SetCaptchaToken(x.ExpertAddition.CaptchaToken)
@@ -214,20 +169,13 @@ func (x *ThunderBrowserExpert) Init(ctx context.Context) (err error) {
 		}
 		x.XunLeiBrowserCommon.UseVideoUrl = x.UseVideoUrl
 		x.ExpertAddition.RootFolderID = x.RootFolderID
-		// 签名方法
-		if x.SignType == "captcha_sign" {
-			x.Common.Timestamp = x.Timestamp
-			x.Common.CaptchaSign = x.CaptchaSign
-		} else {
-			x.Common.Algorithms = strings.Split(x.Algorithms, ",")
-		}
 
 		// 登录方式
 		if x.LoginType == "refresh_token" {
 			// 通过RefreshToken登录
 			token, err := x.XunLeiBrowserCommon.RefreshToken(x.ExpertAddition.RefreshToken)
 			if err != nil {
-				return err
+				return refreshTokenExpired(err)
 			}
 			x.SetTokenResp(token)
 
@@ -235,7 +183,8 @@ func (x *ThunderBrowserExpert) Init(ctx context.Context) (err error) {
 			x.SetRefreshTokenFunc(func() error {
 				token, err := x.XunLeiBrowserCommon.RefreshToken(x.TokenResp.RefreshToken)
 				if err != nil {
-					x.GetStorage().SetStatus(fmt.Sprintf("%+v", err.Error()))
+					err = refreshTokenExpired(err)
+					x.GetStorage().SetStatus(err.Error())
 				}
 				x.SetTokenResp(token)
 				op.MustSaveDriverStorage(x)
@@ -259,7 +208,7 @@ func (x *ThunderBrowserExpert) Init(ctx context.Context) (err error) {
 				if err != nil {
 					token, err = x.Login(x.Username, x.Password)
 					if err != nil {
-						x.GetStorage().SetStatus(fmt.Sprintf("%+v", err.Error()))
+						x.GetStorage().SetStatus(err.Error())
 					}
 				}
 				x.SetTokenResp(token)

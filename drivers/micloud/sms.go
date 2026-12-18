@@ -10,6 +10,8 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"sync/atomic"
@@ -55,16 +57,20 @@ type SMSLogin struct {
 var (
 	mainlandNumber = regexp.MustCompile("^1[3-9][0-9]{9}$")
 	smsCode        = regexp.MustCompile("^[0-9]{4,8}$")
-	errSMS         = errors.New("小米短信验证未通过，请核对验证码或改用扫码登录")
+	errSMS         = errors.New("Xiaomi SMS verification failed: check the code or use QR sign-in")
 )
 
 // Send once, only after the user explicitly requests a code. A challenge
 // requires the official Xiaomi account flow and must not trigger a resend.
 func StartSMSLogin(ctx context.Context, phone string) (*SMSLogin, error) {
 	if !mainlandNumber.MatchString(phone) {
-		return nil, errors.New("请输入 11 位中国大陆手机号")
+		return nil, errors.New("enter an 11-digit mainland China mobile number")
 	}
-	s := &SMSLogin{accountFlow: accountFlow{client: newClient()}, phone: phone}
+	// Xiaomi ties the code to the cookies set while sending it, as in a
+	// browser: keep them for the whole sign-in.
+	client := newClient()
+	client.Jar, _ = cookiejar.New(nil)
+	s := &SMSLogin{accountFlow: accountFlow{client: client}, phone: phone}
 	params, err := s.beginLogin(ctx)
 	if err != nil {
 		return nil, err
@@ -80,7 +86,7 @@ func StartSMSLogin(ctx context.Context, phone string) (*SMSLogin, error) {
 		return nil, err
 	}
 	if *resp.Code != 0 {
-		return nil, errors.New("小米未能发送验证码，请稍后重试或改用扫码登录")
+		return nil, fmt.Errorf("Xiaomi could not send the code (%s): try again later or use QR sign-in", xiaomiReason(resp))
 	}
 	s.Cooldown = resp.Data.WT
 	if s.Cooldown <= 0 {
@@ -94,18 +100,48 @@ func StartSMSLogin(ctx context.Context, phone string) (*SMSLogin, error) {
 }
 
 func (s *SMSLogin) Verify(ctx context.Context, code string) (Credentials, error) {
-	if !smsCode.MatchString(code) || len(code) != s.CodeLength || s.used.Swap(true) {
+	if !s.validCode(code) || s.used.Swap(true) {
 		return Credentials{}, errSMS
 	}
+	if err := s.checkCode(ctx, code); err != nil {
+		return Credentials{}, err
+	}
+	return s.signIn(ctx, code)
+}
+
+func (s *SMSLogin) validCode(code string) bool {
+	return smsCode.MatchString(code) && len(code) == s.CodeLength
+}
+
+// checkCode asks Xiaomi whether the code is right. It does not sign in.
+func (s *SMSLogin) checkCode(ctx context.Context, code string) error {
 	check, err := s.request(ctx, accountURL+"/pass/phoneInfo", url.Values{
 		"sid": {"i.mi.com"}, "user": {s.phone}, "ticket": {code}, "policyName": {"miaccount"},
 	}, "")
 	if err != nil {
-		return Credentials{}, err
+		return err
 	}
 	if *check.Code != 0 || check.Data.Status != 2 {
-		return Credentials{}, errSMS
+		return fmt.Errorf("%w (%s)", errSMS, xiaomiReason(check))
 	}
+	return nil
+}
+
+// xiaomiReason is Xiaomi's description and code, for the error shown to the
+// admin; it carries no tokens.
+func xiaomiReason(r authResult) string {
+	code := 0
+	if r.Code != nil {
+		code = *r.Code
+	}
+	if r.Desc != "" {
+		return fmt.Sprintf("%s, code %d, status %d", r.Desc, code, r.Data.Status)
+	}
+	return fmt.Sprintf("code %d, status %d", code, r.Data.Status)
+}
+
+// signIn exchanges a checked code for the account and cloud credentials.
+func (s *SMSLogin) signIn(ctx context.Context, code string) (Credentials, error) {
 	params := s.params
 	params.Set("user", s.phone)
 	params.Set("ticket", code)
@@ -115,7 +151,7 @@ func (s *SMSLogin) Verify(ctx context.Context, code string) (Credentials, error)
 		return Credentials{}, err
 	}
 	if *auth.Code != 0 {
-		return Credentials{}, errSMS
+		return Credentials{}, fmt.Errorf("%w (%s)", errSMS, xiaomiReason(auth))
 	}
 	return s.complete(ctx, auth)
 }
