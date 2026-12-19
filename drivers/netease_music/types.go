@@ -22,6 +22,7 @@ type HostsResp struct {
 }
 
 type SongResp struct {
+	Code int `json:"code"`
 	Data []struct {
 		Url string `json:"url"`
 	} `json:"data"`
