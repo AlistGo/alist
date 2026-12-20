@@ -8,7 +8,7 @@ RUN go mod download
 COPY ./ ./
 RUN bash build.sh release docker
 
-FROM alpine:edge
+FROM alpine:3.21
 
 ARG INSTALL_FFMPEG=false
 ARG INSTALL_ARIA2=false
@@ -37,7 +37,7 @@ COPY --chmod=755 --from=builder /app/bin/alist ./
 COPY --chmod=755 entrypoint.sh /entrypoint.sh
 RUN /entrypoint.sh version
 
-ENV PUID=0 PGID=0 UMASK=022 RUN_ARIA2=${INSTALL_ARIA2}
+ENV PUID=1000 PGID=1000 UMASK=022 RUN_ARIA2=${INSTALL_ARIA2}
 VOLUME /opt/alist/data/
 EXPOSE 5244 5245
 CMD [ "/entrypoint.sh" ]

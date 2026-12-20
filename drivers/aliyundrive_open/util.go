@@ -121,7 +121,7 @@ func (d *AliyundriveOpen) refreshTokenWithPost(ctx context.Context, url string) 
 	if err != nil {
 		return "", "", err
 	}
-	log.Debugf("[ali_open] refresh token response: %s", res.String())
+	log.Debugf("[ali_open] refresh token response status: %d", res.StatusCode())
 	if res.StatusCode() == http.StatusTooManyRequests {
 		message := e.Message
 		if message == "" {
@@ -137,7 +137,7 @@ func (d *AliyundriveOpen) refreshTokenWithPost(ctx context.Context, url string) 
 	}
 	refresh, access := utils.Json.Get(res.Body(), "refresh_token").ToString(), utils.Json.Get(res.Body(), "access_token").ToString()
 	if refresh == "" {
-		return "", "", fmt.Errorf("failed to refresh token: refresh token is empty, resp: %s", res.String())
+		return "", "", fmt.Errorf("failed to refresh token: refresh token is empty, status: %d", res.StatusCode())
 	}
 	curSub, err := getSub(d.RefreshToken)
 	if err != nil {
@@ -192,7 +192,7 @@ func (d *AliyundriveOpen) refreshToken(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	log.Infof("[ali_open] token exchange: %s -> %s", d.RefreshToken, refresh)
+	log.Infof("[ali_open] token refreshed")
 	d.RefreshToken, d.AccessToken = refresh, access
 	op.MustSaveDriverStorage(d)
 	return nil

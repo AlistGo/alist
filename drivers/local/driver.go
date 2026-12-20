@@ -148,12 +148,42 @@ func (d *Local) Drop(ctx context.Context) error {
 	return nil
 }
 
+// resolveSafePath resolves symlinks on path and verifies that the result stays
+// inside the storage root, preventing symlink traversal outside RootFolderPath.
+// For paths that do not exist yet (Put), the parent directory is checked.
+func (d *Local) resolveSafePath(path string) error {
+	root := d.GetRootPath()
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		realRoot = filepath.Clean(root)
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			realParent, perr := filepath.EvalSymlinks(filepath.Dir(path))
+			if perr != nil {
+				return perr
+			}
+			realPath = filepath.Join(realParent, filepath.Base(path))
+		} else {
+			return err
+		}
+	}
+	if !utils.IsSubPath(realRoot, realPath) {
+		return fmt.Errorf("path %q escapes storage root", path)
+	}
+	return nil
+}
+
 func (d *Local) GetAddition() driver.Additional {
 	return &d.Addition
 }
 
 func (d *Local) List(ctx context.Context, dir model.Obj, args model.ListArgs) ([]model.Obj, error) {
 	fullPath := dir.GetPath()
+	if err := d.resolveSafePath(fullPath); err != nil {
+		return nil, err
+	}
 	rawFiles, err := readDir(fullPath)
 	if err != nil {
 		return nil, err
@@ -208,6 +238,9 @@ func (d *Local) FileInfoToObj(ctx context.Context, f fs.FileInfo, reqPath string
 	return &file
 }
 func (d *Local) GetMeta(ctx context.Context, path string) (model.Obj, error) {
+	if err := d.resolveSafePath(path); err != nil {
+		return nil, err
+	}
 	f, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -223,6 +256,9 @@ func (d *Local) GetMeta(ctx context.Context, path string) (model.Obj, error) {
 
 func (d *Local) Get(ctx context.Context, path string) (model.Obj, error) {
 	path = filepath.Join(d.GetRootPath(), path)
+	if err := d.resolveSafePath(path); err != nil {
+		return nil, err
+	}
 	f, err := os.Stat(path)
 	if err != nil {
 		if strings.Contains(err.Error(), "cannot find the file") {
@@ -255,6 +291,9 @@ func (d *Local) Get(ctx context.Context, path string) (model.Obj, error) {
 
 func (d *Local) Link(ctx context.Context, file model.Obj, args model.LinkArgs) (*model.Link, error) {
 	fullPath := file.GetPath()
+	if err := d.resolveSafePath(fullPath); err != nil {
+		return nil, err
+	}
 	var link model.Link
 	if args.Type == "thumb" && utils.Ext(file.GetName()) != "svg" {
 		var buf *bytes.Buffer
@@ -410,6 +449,9 @@ func (d *Local) Remove(ctx context.Context, obj model.Obj) error {
 
 func (d *Local) Put(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress) error {
 	fullPath := filepath.Join(dstDir.GetPath(), stream.GetName())
+	if err := d.resolveSafePath(fullPath); err != nil {
+		return err
+	}
 	out, err := os.Create(fullPath)
 	if err != nil {
 		return err

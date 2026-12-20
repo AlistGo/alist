@@ -2,6 +2,7 @@ package handles
 
 import (
 	"fmt"
+	"html"
 	"net/url"
 	"strings"
 
@@ -47,6 +48,7 @@ func Plist(c *gin.Context) {
 	Url := link.String()
 	Url = strings.ReplaceAll(Url, "<", "[")
 	Url = strings.ReplaceAll(Url, ">", "]")
+	Url = escapeCDATA(Url)
 	nameEncode := linkNameSplit[1]
 	fullName, err = url.PathUnescape(nameEncode)
 	if err != nil {
@@ -64,6 +66,8 @@ func Plist(c *gin.Context) {
 
 	name = strings.ReplaceAll(name, "<", "[")
 	name = strings.ReplaceAll(name, ">", "]")
+	identifier = html.EscapeString(identifier)
+	name = html.EscapeString(name)
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
     <dict>
@@ -97,4 +101,9 @@ func Plist(c *gin.Context) {
 	c.Header("Content-Type", "application/xml;charset=utf-8")
 	c.Status(200)
 	_, _ = c.Writer.WriteString(plist)
+}
+
+// escapeCDATA splits the CDATA terminator so it cannot end the CDATA section.
+func escapeCDATA(s string) string {
+	return strings.ReplaceAll(s, "]]>", "]]]]><![CDATA[>")
 }

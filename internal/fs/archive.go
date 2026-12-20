@@ -2,16 +2,16 @@ package fs
 
 import (
 	"context"
+	crand "crypto/rand"
+	"encoding/hex"
 	stderrors "errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"mime"
 	"net/http"
 	"os"
 	stdpath "path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -278,7 +278,11 @@ func moveToTempPath(path, prefix string) (string, error) {
 func genTempFileName(prefix string) (string, error) {
 	retry := 0
 	for retry < 10000 {
-		newPath := stdpath.Join(conf.Conf.TempDir, prefix+strconv.FormatUint(uint64(rand.Uint32()), 10))
+		buf := make([]byte, 8)
+		if _, err := crand.Read(buf); err != nil {
+			return "", err
+		}
+		newPath := stdpath.Join(conf.Conf.TempDir, prefix+hex.EncodeToString(buf))
 		if _, err := os.Stat(newPath); err != nil {
 			if os.IsNotExist(err) {
 				return newPath, nil

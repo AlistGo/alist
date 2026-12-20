@@ -2,6 +2,7 @@ package tool
 
 import (
 	"context"
+	"net"
 	"net/url"
 	stdpath "path"
 	"path/filepath"
@@ -144,12 +145,59 @@ func AddURL(ctx context.Context, args *AddURLArgs) (task.TaskExtensionInfo, erro
 }
 
 func tryPutUrl(ctx context.Context, path, urlStr string) error {
-	var dstName string
 	u, err := url.Parse(urlStr)
-	if err == nil {
-		dstName = stdpath.Base(u.Path)
-	} else {
+	if err != nil {
+		return err
+	}
+	if err := validateRemoteURL(u); err != nil {
+		return err
+	}
+	dstName := stdpath.Base(u.Path)
+	if dstName == "" || dstName == "." || dstName == "/" {
 		dstName = "UnnamedURL"
 	}
 	return fs.PutURL(ctx, path, dstName, urlStr)
+}
+
+// validateRemoteURL only allows http/https URLs whose host does not resolve to
+// loopback, private, link-local, multicast or unspecified addresses, reducing
+// the SSRF surface of offline downloads.
+func validateRemoteURL(u *url.URL) error {
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.Errorf("unsupported url scheme: %s", u.Scheme)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return errors.New("missing host in url")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !isPublicIP(ip) {
+			return errors.Errorf("url host %s is not allowed", host)
+		}
+		return nil
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return errors.Wrapf(err, "failed to resolve host %s", host)
+	}
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			return errors.Errorf("url host %s resolves to a non-public address", host)
+		}
+	}
+	return nil
+}
+
+func isPublicIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		if v4.IsLoopback() || v4.IsPrivate() || v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() ||
+			v4.IsMulticast() || v4.IsUnspecified() {
+			return false
+		}
+	}
+	return true
 }
