@@ -101,6 +101,10 @@
 
 <https://alistgo.com/zh/>
 
+### 反向代理 / TLS 终止
+
+AList 生成链接时不再信任客户端提供的 `X-Forwarded-Host` / `X-Forwarded-Proto` 请求头。若 AList 部署在终止 TLS 的反向代理之后，请在管理后台的「设置 → SiteURL」中填入对外访问的 `https://...` 地址；否则分享链接与 SSO 的 `redirect_uri` 可能被生成为 `http://<后端 Host>`。
+
 ## API 文档（通过 Apifox 提供）
 
 <https://alist-public.apifox.cn/>

@@ -70,7 +70,10 @@ func TestDownloadOrder(t *testing.T) {
 		t.Errorf("expect %v API calls, got %v", e, a)
 	}
 
-	expectRngs := []string{"2-3", "5-3", "8-3", "11-1"}
+	// 2be0c3d1 (2025-01-27) made the first chunk stop at the next PartSize
+	// boundary so that the small remainder comes first; the old expectation
+	// (2-3,5-3,8-3,11-1) predates that change and was never updated.
+	expectRngs := []string{"2-1", "3-3", "6-3", "9-3"}
 	for _, rng := range expectRngs {
 		if !slices.Contains(*ranges, rng) {
 			t.Errorf("expect range %v, but absent in return", rng)

@@ -103,6 +103,10 @@ English | [中文](./README_cn.md) | [日本語](./README_ja.md) | [Contributing
 
 <https://alistgo.com/>
 
+### Reverse proxy / TLS termination
+
+AList no longer trusts client-supplied `X-Forwarded-Host` / `X-Forwarded-Proto` headers when generating URLs. If AList runs behind a reverse proxy that terminates TLS, set **SiteURL** (Settings → SiteURL) to the public `https://...` address. Otherwise share links and SSO `redirect_uri` values may be generated as `http://<backend-host>`.
+
 ## API Documentation (via Apifox):
 
 <https://alist-public.apifox.cn/>

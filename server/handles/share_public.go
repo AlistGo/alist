@@ -19,6 +19,26 @@ import (
 	shareauth "github.com/alist-org/alist/v3/internal/share"
 )
 
+// hideRuleBlocks reports whether any Hide rule blocks name. A rule that cannot
+// be compiled is treated as blocking (fail-closed): silently skipping it would
+// expose paths an administrator intended to hide.
+func hideRuleBlocks(hide, name string) bool {
+	for _, rule := range strings.Split(hide, "\n") {
+		if rule == "" {
+			continue
+		}
+		re, err := regexp2.Compile(rule, regexp2.None)
+		if err != nil {
+			utils.Log.Errorf("invalid hide rule %q: %v; treating as blocking", rule, err)
+			return true
+		}
+		if matched, _ := re.MatchString(name); matched {
+			return true
+		}
+	}
+	return false
+}
+
 // publicSharePathBlocked reports whether the nearest meta of targetPath hides
 // it or requires a meta password, which anonymous share visitors cannot supply.
 func publicSharePathBlocked(targetPath string) (bool, error) {
@@ -32,16 +52,8 @@ func publicSharePathBlocked(targetPath string) (bool, error) {
 	if meta == nil {
 		return false, nil
 	}
-	if meta.Hide != "" && common.IsApply(meta.Path, stdpath.Dir(targetPath), meta.HSub) {
-		for _, hide := range strings.Split(meta.Hide, "\n") {
-			re, err := regexp2.Compile(hide, regexp2.None)
-			if err != nil {
-				continue
-			}
-			if matched, _ := re.MatchString(stdpath.Base(targetPath)); matched {
-				return true, nil
-			}
-		}
+	if meta.Hide != "" && common.IsApply(meta.Path, stdpath.Dir(targetPath), meta.HSub) && hideRuleBlocks(meta.Hide, stdpath.Base(targetPath)) {
+		return true, nil
 	}
 	if meta.Password != "" && (utils.PathEqual(meta.Path, targetPath) || meta.PSub) {
 		return true, nil
