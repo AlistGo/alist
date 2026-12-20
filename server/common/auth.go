@@ -18,7 +18,7 @@ type UserClaims struct {
 	jwt.RegisteredClaims
 }
 
-var validTokenCache = cache.NewMemCache[bool]()
+var validTokenCache = cache.NewMemCache[bool](cache.WithClearInterval[bool](time.Hour))
 
 func GenerateToken(user *model.User) (tokenString string, err error) {
 	claim := UserClaims{
@@ -34,7 +34,13 @@ func GenerateToken(user *model.User) (tokenString string, err error) {
 	if err != nil {
 		return "", err
 	}
-	validTokenCache.Set(tokenString, true)
+	// Expire the allow-list entry together with the JWT itself, otherwise the
+	// cache grows without bound for every token ever issued.
+	ttl := time.Duration(conf.Conf.TokenExpiresIn) * time.Hour
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	validTokenCache.Set(tokenString, true, cache.WithEx[bool](ttl))
 	return tokenString, err
 }
 

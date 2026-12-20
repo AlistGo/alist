@@ -50,6 +50,10 @@ the address is defined in config file`,
 			gin.SetMode(gin.ReleaseMode)
 		}
 		r := gin.New()
+		// Do not trust any proxy headers by default: c.ClientIP() must use the
+		// real remote address, otherwise X-Forwarded-For can bypass login rate
+		// limiting and device checks.
+		_ = r.SetTrustedProxies(nil)
 		r.Use(gin.LoggerWithWriter(log.StandardLogger().Out), gin.RecoveryWithWriter(log.StandardLogger().Out))
 		server.Init(r)
 		var httpHandler http.Handler = r

@@ -444,11 +444,11 @@ func FsGet(c *gin.Context) {
 	}
 	var related []model.Obj
 	parentPath := stdpath.Dir(reqPath)
+	parentMeta, _ := op.GetNearestMeta(parentPath)
 	sameLevelFiles, err := fs.List(c, parentPath, &fs.ListArgs{})
 	if err == nil {
-		related = filterRelated(sameLevelFiles, obj)
+		related = filterReadableRelated(user, parentPath, filterRelated(sameLevelFiles, obj))
 	}
-	parentMeta, _ := op.GetNearestMeta(parentPath)
 	thumb, _ := model.GetThumb(obj)
 	storageClass, _ := model.GetStorageClass(obj)
 	common.SuccessResp(c, FsGetResp{
@@ -489,6 +489,28 @@ func filterRelated(objs []model.Obj, obj model.Obj) []model.Obj {
 		}
 	}
 	return related
+}
+
+// filterReadableRelated removes siblings that the user cannot read, so that
+// FsGet never leaks names or download signatures of files outside the user's
+// role scope or protected by meta password / hide rules.
+func filterReadableRelated(user *model.User, parentPath string, objs []model.Obj) []model.Obj {
+	filtered := make([]model.Obj, 0, len(objs))
+	for _, o := range objs {
+		childPath := stdpath.Join(parentPath, o.GetName())
+		if !common.CanReadPathByRole(user, childPath) {
+			continue
+		}
+		childMeta, err := op.GetNearestMeta(childPath)
+		if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
+			continue
+		}
+		if !common.CanAccessWithRoles(user, childMeta, childPath, "") {
+			continue
+		}
+		filtered = append(filtered, o)
+	}
+	return filtered
 }
 
 func isLarkCloudDocName(name string) bool {

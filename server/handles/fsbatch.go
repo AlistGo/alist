@@ -53,6 +53,10 @@ func FsRecursiveMove(c *gin.Context) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
+	if !common.HasPermission(common.MergeRolePermissions(user, dstDir), common.PermWrite) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
 
 	meta, err := op.GetNearestMeta(srcDir)
 	if err != nil {

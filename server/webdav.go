@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -21,6 +22,7 @@ import (
 	"github.com/alist-org/alist/v3/server/common"
 	"github.com/alist-org/alist/v3/server/webdav"
 	"github.com/gin-gonic/gin"
+	pkgerrors "github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -66,7 +68,6 @@ func WebDAVAuth(c *gin.Context) {
 	username, password, ok := c.Request.BasicAuth()
 	if !ok {
 		bt := c.GetHeader("Authorization")
-		log.Debugf("[webdav auth] token: %s", bt)
 		if strings.HasPrefix(bt, "Bearer") {
 			bt = strings.TrimPrefix(bt, "Bearer ")
 			token := setting.GetStr(conf.Token)
@@ -127,6 +128,24 @@ func WebDAVAuth(c *gin.Context) {
 	perm := common.MergeRolePermissions(user, reqPath)
 	webdavRead := common.HasPermission(perm, common.PermWebdavRead)
 	if user.Disabled || (!webdavRead && (c.Request.Method != "PROPFIND" || !common.HasChildPermission(user, reqPath, common.PermWebdavRead))) {
+		if c.Request.Method == "OPTIONS" {
+			c.Set("user", guest)
+			c.Next()
+			return
+		}
+		c.Status(http.StatusForbidden)
+		c.Abort()
+		return
+	}
+	// Enforce meta password / hide rules for WebDAV as well. WebDAV has no
+	// channel for a meta password, so only unconditional access is allowed.
+	meta, err := op.GetNearestMeta(reqPath)
+	if err != nil && !errors.Is(pkgerrors.Cause(err), errs.MetaNotFound) {
+		c.Status(http.StatusInternalServerError)
+		c.Abort()
+		return
+	}
+	if !common.CanAccessWithRoles(user, meta, reqPath, "") {
 		if c.Request.Method == "OPTIONS" {
 			c.Set("user", guest)
 			c.Next()

@@ -41,7 +41,7 @@ func ResetToken(c *gin.Context) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
-	sign.Instance()
+	sign.Reset()
 	common.SuccessResp(c, token)
 }
 
@@ -56,7 +56,7 @@ func SetToken(c *gin.Context) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
-	sign.Instance()
+	sign.Reset()
 	common.SuccessResp(c, req.Token)
 }
 

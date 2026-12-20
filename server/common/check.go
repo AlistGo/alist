@@ -3,10 +3,17 @@ package common
 import (
 	"github.com/alist-org/alist/v3/internal/conf"
 	"github.com/alist-org/alist/v3/internal/driver"
+	"github.com/alist-org/alist/v3/internal/errs"
 	"github.com/alist-org/alist/v3/internal/model"
 	"github.com/alist-org/alist/v3/internal/op"
 	"github.com/alist-org/alist/v3/pkg/utils"
+	"github.com/pkg/errors"
 )
+
+// IsMetaNotFound reports whether err means that no meta entry exists.
+func IsMetaNotFound(err error) bool {
+	return err != nil && errors.Is(errors.Cause(err), errs.MetaNotFound)
+}
 
 func IsStorageSignEnabled(rawPath string) bool {
 	storage := op.GetBalancedStorage(rawPath)

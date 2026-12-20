@@ -66,6 +66,48 @@ func TestProxyTransparentPreviewBlocksHtml(t *testing.T) {
 	}
 }
 
+// TestProxyTransparentDownloadForcesAttachmentAndStripsHeaders ensures plain
+// /d downloads never inherit an inline disposition or unsafe upstream headers
+// (Set-Cookie, hop-by-hop headers), and that quotes in file names are escaped.
+func TestProxyTransparentDownloadForcesAttachmentAndStripsHeaders(t *testing.T) {
+	if conf.Conf == nil {
+		conf.Conf = &conf.Config{}
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Disposition", "inline")
+		w.Header().Set("Set-Cookie", "session=evil; Path=/")
+		w.Header().Set("Connection", "keep-alive")
+		_, _ = w.Write([]byte("<script>alert(1)</script>"))
+	}))
+	defer upstream.Close()
+
+	link := &model.Link{URL: upstream.URL}
+	file := &model.Object{Name: `ev"il.html`}
+
+	req := httptest.NewRequest(http.MethodGet, "/d/evil.html", nil)
+	rec := httptest.NewRecorder()
+
+	if err := Proxy(rec, req, link, file); err != nil {
+		t.Fatalf("Proxy returned error: %v", err)
+	}
+
+	disposition := rec.Header().Get("Content-Disposition")
+	if !strings.HasPrefix(disposition, "attachment") {
+		t.Errorf("Content-Disposition = %q, want an attachment disposition", disposition)
+	}
+	if strings.Contains(disposition, `"ev"il.html"`) {
+		t.Errorf("Content-Disposition = %q, file name quotes must be escaped", disposition)
+	}
+	if got := rec.Header().Get("Set-Cookie"); got != "" {
+		t.Errorf("Set-Cookie = %q, upstream cookies must not be forwarded", got)
+	}
+	if got := rec.Header().Get("Connection"); got != "" {
+		t.Errorf("Connection = %q, hop-by-hop headers must not be forwarded", got)
+	}
+}
+
 // TestProxyTransparentPreviewKeepsUpstreamContentType reproduces the
 // doubao_new page-thumbnail preview: the upstream CDN serves an image/webp
 // page thumbnail for a file whose own name ends in .pdf. The proxy must keep

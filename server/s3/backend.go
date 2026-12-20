@@ -31,6 +31,17 @@ var (
 	timeFormat  = "Mon, 2 Jan 2006 15:04:05 GMT"
 )
 
+// joinBucketPath joins an S3 object key onto the bucket mount path and rejects
+// keys that would resolve outside the bucket (for example "../other").
+func joinBucketPath(bucketPath, objectName string) (string, error) {
+	clean := path.Clean("/" + objectName)
+	fp := path.Join(bucketPath, clean)
+	if !utils.IsSubPath(bucketPath, fp) {
+		return "", errors.Errorf("invalid object key %q: escapes bucket", objectName)
+	}
+	return fp, nil
+}
+
 // s3Backend implements the gofacess3.Backend interface to make an S3
 // backend for gofakes3
 type s3Backend struct {
@@ -124,7 +135,10 @@ func (b *s3Backend) HeadObject(ctx context.Context, bucketName, objectName strin
 	}
 	bucketPath := bucket.Path
 
-	fp := path.Join(bucketPath, objectName)
+	fp, err := joinBucketPath(bucketPath, objectName)
+	if err != nil {
+		return nil, err
+	}
 	fmeta, _ := op.GetNearestMeta(fp)
 	node, err := fs.Get(context.WithValue(ctx, "meta", fmeta), fp, &fs.GetArgs{})
 	if err != nil {
@@ -167,7 +181,10 @@ func (b *s3Backend) GetObject(ctx context.Context, bucketName, objectName string
 	}
 	bucketPath := bucket.Path
 
-	fp := path.Join(bucketPath, objectName)
+	fp, err := joinBucketPath(bucketPath, objectName)
+	if err != nil {
+		return nil, err
+	}
 	fmeta, _ := op.GetNearestMeta(fp)
 	node, err := fs.Get(context.WithValue(ctx, "meta", fmeta), fp, &fs.GetArgs{})
 	if err != nil {
@@ -274,7 +291,10 @@ func (b *s3Backend) PutObject(
 	isDir := strings.HasSuffix(objectName, "/")
 	log.Debugf("isDir: %v", isDir)
 
-	fp := path.Join(bucketPath, objectName)
+	fp, err := joinBucketPath(bucketPath, objectName)
+	if err != nil {
+		return result, err
+	}
 	log.Debugf("fp: %s, bucketPath: %s, objectName: %s", fp, bucketPath, objectName)
 
 	var reqPath string
@@ -353,7 +373,7 @@ func (b *s3Backend) PutObject(
 func (b *s3Backend) DeleteMulti(ctx context.Context, bucketName string, objects ...string) (result gofakes3.MultiDeleteResult, rerr error) {
 	for _, object := range objects {
 		if err := b.deleteObject(ctx, bucketName, object); err != nil {
-			utils.Log.Errorf("serve s3", "delete object failed: %v", err)
+			utils.Log.Errorf("serve s3: delete object failed: %v", err)
 			result.Error = append(result.Error, gofakes3.ErrorResult{
 				Code:    gofakes3.ErrInternal,
 				Message: gofakes3.ErrInternal.Message(),
@@ -382,7 +402,10 @@ func (b *s3Backend) deleteObject(ctx context.Context, bucketName, objectName str
 	}
 	bucketPath := bucket.Path
 
-	fp := path.Join(bucketPath, objectName)
+	fp, err := joinBucketPath(bucketPath, objectName)
+	if err != nil {
+		return err
+	}
 	fmeta, _ := op.GetNearestMeta(fp)
 	// S3 does not report an error when attempting to delete a key that does not exist, so
 	// we need to skip IsNotExist errors.
@@ -431,7 +454,10 @@ func (b *s3Backend) CopyObject(ctx context.Context, srcBucket, srcKey, dstBucket
 	}
 	srcBucketPath := srcB.Path
 
-	srcFp := path.Join(srcBucketPath, srcKey)
+	srcFp, err := joinBucketPath(srcBucketPath, srcKey)
+	if err != nil {
+		return result, err
+	}
 	fmeta, _ := op.GetNearestMeta(srcFp)
 	srcNode, err := fs.Get(context.WithValue(ctx, "meta", fmeta), srcFp, &fs.GetArgs{})
 

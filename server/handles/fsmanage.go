@@ -107,6 +107,10 @@ func FsMove(c *gin.Context) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
+	if !common.HasPermission(common.MergeRolePermissions(user, dstDir), common.PermWrite) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
 	if !req.Overwrite {
 		for _, name := range req.Names {
 			dstPath, err := utils.JoinUnderBase(dstDir, name)
@@ -171,6 +175,10 @@ func FsCopy(c *gin.Context) {
 	}
 	perm := common.MergeRolePermissions(user, srcDir)
 	if !common.HasPermission(perm, common.PermCopy) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
+	if !common.HasPermission(common.MergeRolePermissions(user, dstDir), common.PermWrite) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}

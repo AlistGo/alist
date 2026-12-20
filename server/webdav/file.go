@@ -42,6 +42,9 @@ func moveFiles(ctx context.Context, src, dst string, overwrite bool) (status int
 	if srcName != dstName && !common.HasPermission(perm, common.PermRename) {
 		return http.StatusForbidden, nil
 	}
+	if !hasWebDAVDestinationAccess(user, dstDir) {
+		return http.StatusForbidden, nil
+	}
 	if srcDir == dstDir {
 		err = fs.Rename(ctx, src, dstName)
 	} else {
@@ -65,12 +68,29 @@ func moveFiles(ctx context.Context, src, dst string, overwrite bool) (status int
 // See section 9.8.5 for when various HTTP status codes apply.
 func copyFiles(ctx context.Context, src, dst string, overwrite bool) (status int, err error) {
 	dstDir := path.Dir(dst)
+	user := ctx.Value("user").(*model.User)
+	if !hasWebDAVDestinationAccess(user, dstDir) {
+		return http.StatusForbidden, nil
+	}
 	_, err = fs.Copy(context.WithValue(ctx, conf.NoTaskKey, struct{}{}), src, dstDir)
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
 	// TODO if there are no files copy, should return 204
 	return http.StatusCreated, nil
+}
+
+// hasWebDAVDestinationAccess verifies that the user may write to dstDir and
+// that no meta password / hide rule blocks the destination directory.
+func hasWebDAVDestinationAccess(user *model.User, dstDir string) bool {
+	if !common.HasPermission(common.MergeRolePermissions(user, dstDir), common.PermWrite) {
+		return false
+	}
+	meta, err := op.GetNearestMeta(dstDir)
+	if err != nil && !common.IsMetaNotFound(err) {
+		return false
+	}
+	return common.CanAccessWithRoles(user, meta, dstDir, "")
 }
 
 // walkFS traverses filesystem fs starting at name up to depth levels.

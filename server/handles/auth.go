@@ -205,7 +205,8 @@ func UpdateCurrent(c *gin.Context) {
 	if req.Password != "" {
 		user.SetPassword(req.Password)
 	}
-	user.SsoID = req.SsoID
+	// SsoID is a binding credential; users must not be able to claim or
+	// change it through profile updates.
 	if err := op.UpdateUser(user); err != nil {
 		common.ErrorResp(c, err, 500)
 	} else {
