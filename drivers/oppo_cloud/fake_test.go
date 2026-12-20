@@ -93,13 +93,16 @@ func openHeytapRequest(key *rsa.PrivateKey, body []byte) ([]byte, *heytapEnvelop
 }
 
 const (
-	fakeState     = "AQgAAAGih_L8fakestate"
-	fakeQID       = "HAT_fakeqid_shouming"
-	fakeProcess   = "PT-fake"
-	fakeAuthCode  = "authcode-fake"
-	fakeTokenKey  = "tk-1"
-	fakeSign      = "sign-fake"
-	fakeFileBytes = "0123456789abcdefghij"
+	fakeState        = "AQgAAAGih_L8fakestate"
+	fakeQID          = "HAT_fakeqid_shouming"
+	fakeProcess      = "PT-fake"
+	fakeAuthCode     = "authcode-fake"
+	fakeTokenKey     = "tk-1"
+	fakeSign         = "sign-fake"
+	fakeFileBytes    = "0123456789abcdefghij"
+	fakeCloudTicket  = "cloud-grant-ticket"
+	fakeCloudProcess = "PT-cloud"
+	fakeCloudTrusted = "cloud-trusted-ticket"
 )
 
 type fakeOPPO struct {
@@ -107,21 +110,35 @@ type fakeOPPO struct {
 	key *rsa.PrivateKey
 	srv *httptest.Server
 
-	mu            sync.Mutex
-	qrStates      []string // answers to check-qrcode, the last one repeats
-	checkCode     int      // error code of authn/check, 0 = success
-	completionURL string
-	challenge     string
-	callback      string
-	stateDevice   string
-	renewToken    string // TOKENKEY to set on the next drive request
-	listCalls     int
-	deleted       []string
-	downloadForm  url.Values
-	downloadRange string
-	expired       bool
-	noState       bool // the state API fails
-	staleSign     bool // hand out a download token the host refuses
+	mu                  sync.Mutex
+	qrStates            []string // answers to check-qrcode, the last one repeats
+	checkCode           int      // error code of authn/check, 0 = success
+	smsNeedCaptcha      bool     // phone check/send ask for a captcha until captchaCode is set
+	smsSendCaptcha      bool     // send-verification-code asks for a captcha
+	smsCode             string   // accepted SMS code
+	smsSent             bool
+	smsValidateErr      int  // if set, validate answers with this HeyTap code
+	smsNeedIdentify     bool // validate asks for identify-engine after the SMS code
+	identifyIFrame      bool // list fails so the flow falls back to the identify-engine page
+	identifyNeedCaptcha bool // identify-engine check asks for a captcha until captchaCode is set
+	identifyChecked     bool
+	cloudChecked        bool
+	untrustedDevice     bool // login succeeds, but the drive stays locked until CLOUD_CHECK
+	deviceTrusted       bool
+	wantTicket          string
+	completionURL       string
+	challenge           string
+	callback            string
+	stateDevice         string
+	renewToken          string // TOKENKEY to set on the next drive request
+	listCalls           int
+	listPages           []string // optional scripted responses after Init
+	deleted             []string
+	downloadForm        url.Values
+	downloadRange       string
+	expired             bool
+	noState             bool // the state API fails
+	staleSign           bool // hand out a download token the host refuses
 }
 
 func newFakeOPPO(t *testing.T) *fakeOPPO {
@@ -143,7 +160,7 @@ func (f *fakeOPPO) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/ucweb/login/v1/state":
 		f.state(w, body)
-	case strings.HasPrefix(r.URL.Path, "/identity/") || strings.HasPrefix(r.URL.Path, "/completion/"):
+	case strings.HasPrefix(r.URL.Path, "/identity/") || strings.HasPrefix(r.URL.Path, "/completion/") || strings.HasPrefix(r.URL.Path, "/api/"):
 		f.heytap(w, r, body)
 	case r.URL.Path == "/qrcode.jpg":
 		img := image.NewGray(image.Rect(0, 0, 8, 8))
@@ -152,6 +169,10 @@ func (f *fakeOPPO) serve(w http.ResponseWriter, r *http.Request) {
 		_ = jpeg.Encode(w, img, nil)
 	case r.URL.Path == "/ucweb/token/v1/login":
 		f.tokenLogin(w, body)
+	case r.URL.Path == "/ucweb/token/v1/status":
+		f.deviceStatus(w)
+	case r.URL.Path == "/ucweb/verification/ticket/v1/grant" || r.URL.Path == "/ucweb/verification/ticket/v1/validate":
+		f.cloudTicket(w, r, body)
 	case strings.HasPrefix(r.URL.Path, "/drive/") || strings.HasPrefix(r.URL.Path, "/albumpc/"):
 		f.rest(w, r, body)
 	case r.URL.Path == "/dl/media/v1/drive/single/download":
@@ -229,8 +250,29 @@ func (f *fakeOPPO) heytap(w http.ResponseWriter, r *http.Request, body []byte) {
 			return
 		}
 		reply(`{"data":{"qrCodeStatus":"` + st + `","accountName":null,"avatarUrl":null},"code":200,"error":null}`)
+	case "/identity/web/v1/config/login":
+		reply(`{"data":{},"code":200,"error":null}`)
 	case "/identity/v1/authn/check":
-		if req["accountId"] != fakeQID || r.Header.Get("X-Validation-Method") != "scan" || req["sceneId"] != scanSceneID {
+		method := r.Header.Get("X-Validation-Method")
+		if method == "phone" {
+			phone, _ := req["accountId"].(string)
+			if phone == "" || req["sceneId"] != smsSceneID || r.Header.Get("X-Validation-Type") != "verificationCode" {
+				reply(`{"code":100000,"error":{"message":"系统异常,请稍后重试"}}`)
+				return
+			}
+			captcha, _ := req["captchaCode"].(string)
+			if f.smsNeedCaptcha && captcha == "" {
+				reply(`{"code":101001,"error":{"message":"need captcha"}}`)
+				return
+			}
+			if captcha == "bad" {
+				reply(`{"code":101003,"error":{"message":"图形码校验失败"}}`)
+				return
+			}
+			reply(`{"data":{"processToken":"` + fakeProcess + `","countryCode":"CN"},"code":200,"error":null}`)
+			return
+		}
+		if req["accountId"] != fakeQID || method != "scan" || req["sceneId"] != scanSceneID {
 			reply(`{"code":100000,"error":{"message":"系统异常,请稍后重试"}}`)
 			return
 		}
@@ -239,9 +281,112 @@ func (f *fakeOPPO) heytap(w http.ResponseWriter, r *http.Request, body []byte) {
 			return
 		}
 		reply(`{"data":{"processToken":"` + fakeProcess + `","countryCode":"CN"},"code":200,"error":null}`)
+	case "/identity/web/v1/authn/send-verification-code":
+		if req["processToken"] != fakeProcess || req["captchaType"] != "SMS" {
+			reply(`{"code":100001,"error":{"message":"参数不全或不合法"}}`)
+			return
+		}
+		captcha, _ := req["captchaCode"].(string)
+		if f.smsSendCaptcha && captcha == "" {
+			reply(`{"code":101001,"error":{"message":"need captcha"}}`)
+			return
+		}
+		f.smsSent = true
+		reply(`{"data":{},"code":200,"error":null}`)
+	case "/identity/v1/authn/validate":
+		if req["processToken"] != fakeProcess {
+			reply(`{"code":100001,"error":{"message":"参数不全或不合法"}}`)
+			return
+		}
+		param, _ := req["validateParam"].(map[string]any)
+		code, _ := param["verificationCode"].(string)
+		want := f.smsCode
+		if want == "" {
+			want = "123456"
+		}
+		if f.smsValidateErr != 0 {
+			reply(fmt.Sprintf(`{"code":%d,"error":{"message":"您长时间未操作，请重新验证"}}`, f.smsValidateErr))
+			return
+		}
+		if code != want {
+			reply(`{"code":101005,"error":{"message":"验证码错误"}}`)
+			return
+		}
+		if f.smsNeedIdentify {
+			reply(`{"data":{"ticket":"sms-ticket","verificationUrl":"https://id.heytap.com/identify-engine-web"},"code":200,"error":null}`)
+			return
+		}
+		reply(`{"data":{"ticket":"sms-ticket"},"code":200,"error":null}`)
+	case "/api/verification/check":
+		ticket, _ := req["ticket"].(string)
+		cloud := ticket == fakeCloudTicket
+		if cloud {
+			if req["processToken"] != "" && req["processToken"] != fakeCloudProcess {
+				reply(`{"code":100001,"error":{"message":"参数不全或不合法"}}`)
+				return
+			}
+		} else if req["processToken"] != fakeProcess {
+			reply(`{"code":100001,"error":{"message":"参数不全或不合法"}}`)
+			return
+		}
+		captcha, _ := req["captchaCode"].(string)
+		if f.identifyNeedCaptcha && captcha == "" {
+			reply(`{"code":200047,"error":{"message":"need captcha"}}`)
+			return
+		}
+		if captcha == "bad" {
+			reply(`{"code":200048,"error":{"message":"captcha failed"}}`)
+			return
+		}
+		if cloud {
+			f.cloudChecked = true
+			reply(`{"data":{"processToken":"` + fakeCloudProcess + `"},"code":200,"error":null}`)
+			return
+		}
+		f.identifyChecked = true
+		reply(`{"data":{"processToken":"` + fakeProcess + `"},"code":200,"error":null}`)
+	case "/api/verification/list":
+		if req["processToken"] == fakeCloudProcess && f.cloudChecked {
+			reply(`{"data":{"processToken":"` + fakeCloudProcess + `","totalRound":1,"verificationId":"vid-cloud","verMethodList":[{"verMethod":"PASSWORD","order":1}],"pass":false,"tokenExpired":false},"code":200,"error":null}`)
+			return
+		}
+		if req["processToken"] != fakeProcess || !f.identifyChecked {
+			reply(`{"code":100001,"error":{"message":"参数不全或不合法"}}`)
+			return
+		}
+		if f.identifyIFrame {
+			reply(`{"code":100000,"error":{"message":"系统异常,请稍后重试"}}`)
+			return
+		}
+		reply(`{"data":{"processToken":"` + fakeProcess + `","totalRound":1,"verificationId":"vid-fake","verMethodList":[{"verMethod":"PASSWORD","order":1}],"pass":false,"tokenExpired":false},"code":200,"error":null}`)
+	case "/api/verification/validate-data":
+		cloud := req["processToken"] == fakeCloudProcess
+		if !cloud && req["processToken"] != fakeProcess {
+			reply(`{"code":100001,"error":{"message":"参数不全或不合法"}}`)
+			return
+		}
+		method, _ := req["verMethod"].(string)
+		data, _ := req["validateData"].(string)
+		ticket := "identify-ticket"
+		if cloud {
+			ticket = fakeCloudTrusted
+		}
+		if method == "PASS" && data == "" {
+			reply(`{"data":{"ticket":"` + ticket + `"},"code":200,"error":null}`)
+			return
+		}
+		if method != "PASSWORD" || data != "secret-fake" {
+			reply(`{"code":101005,"error":{"message":"密码错误"}}`)
+			return
+		}
+		reply(`{"data":{"ticket":"` + ticket + `"},"code":200,"error":null}`)
 	case "/completion/v1/redirect-judge":
 		if req["processToken"] != fakeProcess {
 			reply(`{"code":300001,"error":{"message":"参数不全或不合法"}}`)
+			return
+		}
+		if f.wantTicket != "" && req["ticket"] != f.wantTicket {
+			reply(`{"code":300001,"error":{"message":"ticket invalid"}}`)
 			return
 		}
 		reply(`{"data":{"completionUrl":"` + f.completionURL + `","loginInterceptGuide":false},"code":200,"error":null}`)
@@ -285,6 +430,37 @@ func (f *fakeOPPO) tokenLogin(w http.ResponseWriter, body []byte) {
 	fmt.Fprint(w, `{"code":200,"data":{"userId":"u"},"errmsg":"SUCCESS"}`)
 }
 
+func (f *fakeOPPO) deviceStatus(w http.ResponseWriter) {
+	trusted := !f.untrustedDevice || f.deviceTrusted
+	fmt.Fprintf(w, `{"code":200,"errmsg":"SUCCESS","data":{"valid":true,"trustedDevice":%v}}`, trusted)
+}
+
+func (f *fakeOPPO) cloudTicket(w http.ResponseWriter, r *http.Request, body []byte) {
+	plain, env, err := openCloudRequest(f.key, body)
+	if err != nil {
+		f.t.Errorf("cloud ticket envelope: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var req map[string]any
+	_ = json.Unmarshal(plain, &req)
+	if req["sceneId"] != cloudCheckScene {
+		fmt.Fprint(w, strings.TrimPrefix(env.seal([]byte(`{"code":400,"errmsg":"bad scene","data":null}`)), env.header))
+		return
+	}
+	switch r.URL.Path {
+	case "/ucweb/verification/ticket/v1/grant":
+		fmt.Fprint(w, strings.TrimPrefix(env.seal([]byte(`{"code":200,"errmsg":"SUCCESS","data":"`+fakeCloudTicket+`"}`)), env.header))
+	case "/ucweb/verification/ticket/v1/validate":
+		if req["ticket"] != fakeCloudTrusted && req["ticket"] != "identify-ticket" {
+			fmt.Fprint(w, strings.TrimPrefix(env.seal([]byte(`{"code":400,"errmsg":"bad ticket","data":null}`)), env.header))
+			return
+		}
+		f.deviceTrusted = true
+		fmt.Fprint(w, strings.TrimPrefix(env.seal([]byte(`{"code":200,"errmsg":"SUCCESS","data":{}}`)), env.header))
+	}
+}
+
 var fakeTree = map[string][]string{
 	// parentId -> pages of listByUpdate answers (data objects)
 	"-1": {
@@ -304,6 +480,11 @@ func (f *fakeOPPO) rest(w http.ResponseWriter, r *http.Request, body []byte) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	if f.untrustedDevice && !f.deviceTrusted {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"code":401,"errmsg":"session illegal"}`)
+		return
+	}
 	if f.renewToken != "" {
 		http.SetCookie(w, &http.Cookie{Name: tokenKey, Value: f.renewToken, Path: "/"})
 		f.renewToken = ""
@@ -312,6 +493,15 @@ func (f *fakeOPPO) rest(w http.ResponseWriter, r *http.Request, body []byte) {
 	switch r.URL.Path {
 	case "/drive/pc/listByUpdate":
 		f.listCalls++
+		if f.listPages != nil {
+			if len(f.listPages) == 0 {
+				http.Error(w, "unexpected page request", http.StatusBadRequest)
+				return
+			}
+			fmt.Fprintf(w, `{"code":200,"errmsg":"success","data":%s}`, f.listPages[0])
+			f.listPages = f.listPages[1:]
+			return
+		}
 		pages := fakeTree[form.Get("parentId")]
 		i := 0
 		if form.Get("lastId") != "0" {

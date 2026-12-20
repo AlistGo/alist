@@ -36,7 +36,7 @@ const (
 )
 
 var (
-	errNotSignedIn  = errors.New("OPPO Cloud is not signed in: edit the storage and sign in with the QR code on the storage page")
+	errNotSignedIn  = errors.New("OPPO Cloud is not signed in: edit the storage and sign in with the QR code or SMS on the storage page")
 	errLoginExpired = errors.New("OPPO Cloud sign-in expired: edit the storage and sign in again on the storage page")
 )
 

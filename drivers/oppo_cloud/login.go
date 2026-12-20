@@ -21,45 +21,57 @@ import (
 	"github.com/alist-org/alist/v3/internal/driver"
 )
 
-// In-page sign-in (driver.Login) with the QR code of the HeyTap account
-// page, the one the web version of OPPO Cloud opens:
+// In-page sign-in (driver.Login) with the QR code or SMS of the HeyTap
+// account page, the one the web version of OPPO Cloud opens:
 //
 //  1. cloud.oppo.com hands out a sign-in state; AList makes a PKCE pair.
-//  2. id.heytap.com makes a QR code; the phone scans it in Settings >
-//     Account and confirms.
-//  3. The account page checks the confirmed QR code (processToken), asks
-//     whether the account needs an extra step, and signs in, which returns
-//     an authorization code for cloud.oppo.com.
+//  2. QR: id.heytap.com makes a QR code; the phone scans it and confirms.
+//     SMS: the page checks the mobile number, may ask for a DingXiang
+//     captcha, then sends a verification code.
+//  3. The account page checks the confirmed QR code or the SMS code
+//     (processToken), asks whether the account needs an extra step such
+//     as the account password, and signs in, which returns an
+//     authorization code for cloud.oppo.com.
 //  4. ck-rest-cn.oppo.com trades the code for the web session cookies, which
 //     are saved in the storage settings.
 
 const (
-	loginMethodQR = "qr"
+	loginMethodQR  = "qr"
+	loginMethodSMS = "sms"
 
-	cloudBizAppKey  = "RDYndWw4gAXbAT3YTTLaCw"            // OPPO Cloud web at id.heytap.com
-	heytapAcAppKey  = "CuGsbe6HdAe6vDBHFew2Di"            // the account web app itself
-	scanSceneID     = "7ZnczV5V9PmYBpMCKTiL"              // sign-in scene of the account web app
-	cloudCallback   = "https://cloud.oppo.com/login.html" // registered for cloudBizAppKey
-	qrAppID         = "usercenter-web"
-	qrPollFailures  = 3 // consecutive failed polls that end the sign-in
-	heytapCaptcha   = "101001"
-	maxQRImageBytes = 1 << 20
+	cloudBizAppKey        = "RDYndWw4gAXbAT3YTTLaCw"            // OPPO Cloud web at id.heytap.com
+	heytapAcAppKey        = "CuGsbe6HdAe6vDBHFew2Di"            // the account web app itself
+	scanSceneID           = "7ZnczV5V9PmYBpMCKTiL"              // sign-in scene of the account web app
+	smsSceneID            = scanSceneID                         // mobile-code login uses the same web scene
+	cloudCallback         = "https://cloud.oppo.com/login.html" // registered for cloudBizAppKey
+	qrAppID               = "usercenter-web"
+	qrPollFailures        = 3 // consecutive failed polls that end the sign-in
+	heytapCaptcha         = "101001"
+	heytapBadCaptcha      = "101003"
+	heytapBadPhone        = "101004"
+	heytapPageExpired     = "200047"
+	heytapIdentifyCaptcha = "200048"
+	heytapPageExpired2    = "200052"
+	heytapPageExpired3    = "100006"
+	maxQRImageBytes       = 1 << 20
+	heytapCaptchaAppID    = "4060aaa7cc8011b8664cb83cf655c3c0"
+	heytapCaptchaHost     = "https://cap-sec-gl.heytapmobi.com"
 )
 
 // qrPollInterval is a variable so tests can poll faster.
 var qrPollInterval = 3 * time.Second
 
 func (d *OPPOCloud) LoginMethods() []driver.LoginMethod {
-	return []driver.LoginMethod{{Name: loginMethodQR}}
+	return []driver.LoginMethod{{Name: loginMethodQR}, {Name: loginMethodSMS}}
 }
 
 func (d *OPPOCloud) StartLogin(ctx context.Context, method string, form json.RawMessage) (driver.LoginFlow, error) {
-	if method != loginMethodQR {
-		return nil, errors.New("unknown sign-in method")
-	}
 	var add Addition
 	if len(form) > 0 {
 		_ = json.Unmarshal(form, &add)
+	}
+	if flow, err := resumeUntrustedLogin(ctx, add); flow != nil || err != nil {
+		return flow, err
 	}
 	s, err := newSignIn(add.DeviceID)
 	if err != nil {
@@ -67,6 +79,13 @@ func (d *OPPOCloud) StartLogin(ctx context.Context, method string, form json.Raw
 	}
 	if err := s.prepare(ctx); err != nil {
 		return nil, err
+	}
+	_ = s.heytapPost(ctx, "/identity/web/v1/config/login", map[string]any{}, nil, nil)
+	if method == loginMethodSMS {
+		return newSMSFlow(s), nil
+	}
+	if method != loginMethodQR {
+		return nil, errors.New("unknown sign-in method")
 	}
 	qid, img, err := s.newQRCode(ctx)
 	if err != nil {
@@ -233,7 +252,7 @@ func (s *signIn) heytapPost(ctx context.Context, path string, body any, extra ma
 		if res.Error != nil {
 			e.Message = res.Error.Message
 		}
-		return e
+		return fmt.Errorf("%s: %w", path, e)
 	}
 	if out != nil && len(res.Data) > 0 {
 		if err := json.Unmarshal(res.Data, out); err != nil {
@@ -319,11 +338,16 @@ func (s *signIn) finish(ctx context.Context, qid string) (string, error) {
 	if check.ProcessToken == "" {
 		return "", errors.New("HeyTap account sent no sign-in token")
 	}
+	return s.finishWithToken(ctx, check.ProcessToken, "")
+}
+
+// finishWithToken turns a checked process token into OPPO Cloud cookies.
+func (s *signIn) finishWithToken(ctx context.Context, processToken, ticket string) (string, error) {
 	var judge struct {
 		CompletionURL string `json:"completionUrl"`
 	}
-	if err := s.heytapPost(ctx, "/completion/v1/redirect-judge", map[string]any{"processToken": check.ProcessToken, "ticket": ""}, nil, &judge); err != nil {
-		return "", err
+	if err := s.heytapPost(ctx, "/completion/v1/redirect-judge", map[string]any{"processToken": processToken, "ticket": ticket, "reRegister": false}, nil, &judge); err != nil {
+		return "", fmt.Errorf("redirect-judge: %w", err)
 	}
 	if judge.CompletionURL != "" {
 		return "", errors.New("the HeyTap account must finish a step first (such as new terms): sign in once at https://cloud.oppo.com in a browser, then sign in here again")
@@ -334,16 +358,29 @@ func (s *signIn) finish(ctx context.Context, qid string) (string, error) {
 	if err := s.heytapPost(ctx, "/identity/web/v1/authn/login", map[string]any{
 		"callback":      s.callback(),
 		"codeChallenge": s.pkce,
-		"processToken":  check.ProcessToken,
-		"ticket":        "",
+		"processToken":  processToken,
+		"ticket":        ticket,
 	}, nil, &login); err != nil {
-		return "", err
+		return "", fmt.Errorf("HeyTap login: %w", err)
 	}
 	if login.Code == "" {
 		return "", errors.New("HeyTap account sent no authorization code")
 	}
-	return s.cloudLogin(ctx, login.Code)
+	cookies, err := s.cloudLogin(ctx, login.Code)
+	if err != nil {
+		return "", fmt.Errorf("OPPO Cloud login: %w", err)
+	}
+	need, err := s.needsCloudTrust(ctx)
+	if err != nil {
+		return "", fmt.Errorf("OPPO Cloud device status: %w", err)
+	}
+	if need {
+		return cookies, errNeedCloudTrust
+	}
+	return cookies, nil
 }
+
+var errNeedCloudTrust = errors.New("OPPO Cloud has not trusted this browser yet")
 
 // cloudLogin trades the authorization code for the web session.
 func (s *signIn) cloudLogin(ctx context.Context, code string) (string, error) {
@@ -402,15 +439,28 @@ type qrLogin struct {
 	done   chan struct{}
 	once   sync.Once
 
-	mu   sync.Mutex
-	step driver.LoginStep
-	err  error
+	mu    sync.Mutex
+	step  driver.LoginStep
+	err   error
+	trust *trustFlow
 }
 
 func (f *qrLogin) Step(ctx context.Context, in map[string]string) (driver.LoginStep, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.step, f.err
+	trust := f.trust
+	step, err := f.step, f.err
+	f.mu.Unlock()
+	if trust == nil {
+		return step, err
+	}
+	st, e := trust.Step(ctx, in)
+	if st.State == driver.LoginStateDone || e != nil && st.State == "" {
+		f.mu.Lock()
+		f.trust = nil
+		f.step, f.err = st, e
+		f.mu.Unlock()
+	}
+	return st, e
 }
 
 func (f *qrLogin) Close() {
@@ -465,14 +515,19 @@ func (f *qrLogin) poll(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			if errors.Is(err, errNeedCloudTrust) {
+				trust, step, trustErr := f.s.startTrust(ctx, cookies)
+				f.mu.Lock()
+				f.trust = trust
+				f.mu.Unlock()
+				f.set(step, trustErr)
+				return
+			}
 			if err != nil {
 				f.set(driver.LoginStep{}, err)
 				return
 			}
-			f.set(driver.LoginStep{State: driver.LoginStateDone, Result: map[string]any{
-				"cookie":    cookies,
-				"device_id": f.s.deviceID,
-			}}, nil)
+			f.set(doneLogin(cookies, f.s.deviceID), nil)
 			return
 		case qrCanceledLogin, qrCanceledAuthorize:
 			f.set(driver.LoginStep{}, errQRExpired)

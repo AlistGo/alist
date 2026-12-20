@@ -7,7 +7,7 @@ import (
 
 type Addition struct {
 	driver.RootID
-	Cookie   string `json:"cookie" type:"text" help:"Private OPPO Cloud web session, filled in when you sign in with the QR code on this page. Leave it blank and sign in on this page."`
+	Cookie   string `json:"cookie" type:"text" help:"Private OPPO Cloud web session, filled in when you sign in with the QR code or SMS on this page. Leave it blank and sign in on this page."`
 	DeviceID string `json:"device_id" ignore:"true"`
 }
 
