@@ -37,17 +37,21 @@ type fakeVivo struct {
 	priv *rsa.PrivateKey
 	srv  *httptest.Server
 
-	mu           sync.Mutex
-	stateCodes   []int
-	confirmCodes []int
-	params       map[string]url.Values
-	bodies       map[string][]map[string]any
-	queries      map[string][]url.Values
-	progress     map[string][]string
-	parts        map[string][]byte
-	authorized   bool
-	ticketSeen   bool
-	expired      bool
+	mu             sync.Mutex
+	stateCodes     []int
+	confirmCodes   []int
+	params         map[string]url.Values
+	bodies         map[string][]map[string]any
+	queries        map[string][]url.Values
+	listPages      []listPage
+	progress       map[string][]string
+	parts          map[string][]byte
+	authorized     bool
+	ticketSeen     bool
+	expired        bool
+	smsNeedCaptcha bool
+	smsSent        bool
+	smsCode        string
 	// userDomain is what userInfo.do answers as domain; empty means the server URL.
 	userDomain string
 }
@@ -156,6 +160,34 @@ func (f *fakeVivo) signedIn(r *http.Request) bool {
 
 func (f *fakeVivo) serve(w http.ResponseWriter, r *http.Request) {
 	switch p := r.URL.Path; p {
+	case "/v5/smsLogin/p1":
+		f.passport(w, r, func(p url.Values) (string, []*http.Cookie) {
+			if p.Get("phone") == "" || p.Get("sliderVersionType") != "2" {
+				return `{"code":10001,"msg":"bad sms request"}`, nil
+			}
+			if f.smsNeedCaptcha && p.Get("ticket") == "" {
+				cfg := `{"sdkUrl":"https://captcha.vivo.com.cn/dx-captcha/sdk/dingxiang-sdk.js","sdkParams":{"appId":"ce70c898d40b32b3221b282eb5e70083"}}`
+				body, _ := json.Marshal(map[string]any{"code": smsCaptchaCode, "msg": "need captcha", "data": map[string]any{"url": cfg, "randomNum": "rnd1"}})
+				return string(body), nil
+			}
+			if p.Get("ticket") == "bad" {
+				return `{"code":10110,"msg":"need captcha","data":{"url":"{\"sdkUrl\":\"https://captcha.vivo.com.cn/dx-captcha/sdk/dingxiang-sdk.js\",\"sdkParams\":{}}"}}`, nil
+			}
+			f.smsSent = true
+			return `{"code":0,"msg":"成功","data":{}}`, nil
+		})
+	case "/v5/smsLogin/p2":
+		f.passport(w, r, func(p url.Values) (string, []*http.Cookie) {
+			want := f.smsCode
+			if want == "" {
+				want = "123456"
+			}
+			if p.Get("code") != want || p.Get("bizCode") != "BC0063" {
+				return `{"code":10112,"msg":"验证码错误"}`, nil
+			}
+			body := fmt.Sprintf(`{"code":0,"msg":"成功","data":{"multiDomain":[{"reqPath":%q,"ticket":"t1"}]}}`, f.srv.URL+"/sso/setcookie")
+			return body, []*http.Cookie{{Name: "vivo_account_cookie_iqoo_authtoken", Value: "tok", Path: "/"}}
+		})
 	case "/pass/QRCode/login/generateQRCode":
 		f.passport(w, r, func(url.Values) (string, []*http.Cookie) {
 			return `{"code":0,"msg":"成功","data":{"scanCodeNum":"VIVO_ACCOUNT:abc"}}`,
@@ -247,6 +279,15 @@ func (f *fakeVivo) disk(w http.ResponseWriter, r *http.Request) {
 	case "/api/webdisk/meta/metaListByDir.do":
 		if q.Get("stsToken") != "list-token" {
 			reply(w, 20003, nil)
+			return
+		}
+		if f.listPages != nil {
+			if len(f.listPages) == 0 {
+				http.Error(w, "unexpected page request", http.StatusBadRequest)
+				return
+			}
+			reply(w, 0, f.listPages[0])
+			f.listPages = f.listPages[1:]
 			return
 		}
 		if q.Get("preMetaId") == "" {
@@ -363,7 +404,7 @@ func TestQRLogin(t *testing.T) {
 	f.stateCodes = []int{qrWaitScan, qrWaitScan, 0}
 	f.confirmCodes = []int{qrWaitConfirm, qrWaitConfirm, 0}
 	d := &VivoCloud{}
-	if m := d.LoginMethods(); len(m) != 1 || m[0].Name != loginMethodQR {
+	if m := d.LoginMethods(); len(m) != 2 || m[0].Name != loginMethodQR || m[1].Name != loginMethodSMS {
 		t.Fatalf("methods = %+v", m)
 	}
 	flow, err := d.StartLogin(context.Background(), loginMethodQR, nil)
@@ -431,8 +472,66 @@ func TestQRLoginRenewsCode(t *testing.T) {
 }
 
 func TestStartLoginUnknownMethod(t *testing.T) {
-	if _, err := (&VivoCloud{}).StartLogin(context.Background(), "sms", nil); err == nil {
+	if _, err := (&VivoCloud{}).StartLogin(context.Background(), "password", nil); err == nil {
 		t.Fatal("want an error for an unknown method")
+	}
+}
+
+func startSMS(t *testing.T) driver.LoginFlow {
+	t.Helper()
+	smsSends.Lock()
+	smsSends.until = map[string]time.Time{}
+	smsSends.Unlock()
+	flow, err := (&VivoCloud{}).StartLogin(context.Background(), loginMethodSMS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(flow.Close)
+	return flow
+}
+
+func TestSMSLogin(t *testing.T) {
+	f := newFakeVivo(t)
+	flow := startSMS(t)
+	step, err := flow.Step(context.Background(), nil)
+	if err != nil || step.Prompt != "enter_phone" {
+		t.Fatalf("first step %+v, %v", step, err)
+	}
+	step, err = flow.Step(context.Background(), map[string]string{"phone": "13000000000"})
+	if err != nil || step.Prompt != "enter_sms_code" || !f.smsSent {
+		t.Fatalf("after phone %+v, %v, sent=%v", step, err, f.smsSent)
+	}
+	step, err = flow.Step(context.Background(), map[string]string{"code": "000000"})
+	if err == nil || step.Prompt != "enter_sms_code" {
+		t.Fatalf("wrong code %+v, %v", step, err)
+	}
+	step, err = flow.Step(context.Background(), map[string]string{"code": "123456"})
+	if err != nil || step.State != driver.LoginStateDone {
+		t.Fatalf("final step %+v, %v", step, err)
+	}
+	cookie, _ := step.Result["cookie"].(string)
+	if !strings.Contains(cookie, "vivo_account_cookie_iqoo_authtoken=tok") {
+		t.Errorf("cookie result %q", cookie)
+	}
+}
+
+func TestSMSLoginCaptcha(t *testing.T) {
+	f := newFakeVivo(t)
+	f.smsNeedCaptcha = true
+	flow := startSMS(t)
+	step, err := flow.Step(context.Background(), map[string]string{"phone": "13100000000"})
+	if err != nil || step.Prompt != "solve_widget_captcha" || step.Captcha == nil || step.Captcha.Mode != "vivo" {
+		t.Fatalf("captcha step %+v, %v", step, err)
+	}
+	step, err = flow.Step(context.Background(), map[string]string{"ticket": "tok-1", "const_id": "cid"})
+	if err != nil || step.Prompt != "enter_sms_code" || !f.smsSent {
+		t.Fatalf("after captcha %+v, %v, sent=%v", step, err, f.smsSent)
+	}
+	f.mu.Lock()
+	p1 := f.params["/v5/smsLogin/p1"]
+	f.mu.Unlock()
+	if p1.Get("ticket") != "tok-1" || p1.Get("constID") != "cid" || p1.Get("randomNum") != "rnd1" {
+		t.Errorf("p1 after captcha = %v", p1)
 	}
 }
 
@@ -469,6 +568,45 @@ func initDriver(t *testing.T, f *fakeVivo) *VivoCloud {
 		t.Fatal(err)
 	}
 	return d
+}
+
+func TestListPagination(t *testing.T) {
+	first := listPage{
+		MetaList: []meta{{MetaID: "a", FileName: "a.txt"}},
+		HasMore:  true, PreModifiedTime: "10",
+	}
+	overlap := first
+	overlap.PreModifiedTime = "20"
+	last := listPage{MetaList: []meta{{MetaID: "b", FileName: "b.txt"}}}
+	for _, tc := range []struct {
+		name    string
+		pages   []listPage
+		wantErr bool
+	}{
+		{"overlap advances", []listPage{first, overlap, last}, false},
+		{"empty nonfinal", []listPage{first, {HasMore: true}}, true},
+		{"repeated", []listPage{first, first}, true},
+		{"cycle", []listPage{first, overlap, first}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeVivo(t)
+			f.listPages = tc.pages
+			d := initDriver(t, f)
+			got, err := d.List(context.Background(), &model.Object{ID: rootID, IsFolder: true}, model.ListArgs{})
+			if tc.wantErr {
+				if err == nil || got != nil {
+					t.Fatalf("expected an error without partial results, got %v, %v", got, err)
+				}
+			} else if err != nil || len(got) != 2 || got[0].GetID() != "a" || got[1].GetID() != "b" {
+				t.Fatalf("expected both files once in order, got %v, %v", got, err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if calls := len(f.queries["/api/webdisk/meta/metaListByDir.do"]); calls != len(tc.pages) {
+				t.Fatalf("requested %d pages, want %d", calls, len(tc.pages))
+			}
+		})
+	}
 }
 
 func TestListAndLink(t *testing.T) {

@@ -17,12 +17,14 @@ import (
 )
 
 // In-page sign-in (driver.Login): the vivo account QR code, scanned with a
-// vivo phone. The result is the vivo account cookies vivo Cloud accepts.
-//
-// The vivo account page also offers SMS and password sign-in, but both need
-// a slider captcha first, so only the QR code is offered here.
+// vivo phone, or a mainland China mobile number and the SMS code. SMS may
+// ask for a DingXiang slider first. The result is the vivo account cookies
+// vivo Cloud accepts.
 
-const loginMethodQR = "qr"
+const (
+	loginMethodQR  = "qr"
+	loginMethodSMS = "sms"
+)
 
 // QR code answers of passport.vivo.com.cn.
 const (
@@ -48,12 +50,15 @@ var (
 var errQRExpired = errors.New("the QR code expired: start the sign-in again")
 
 func (d *VivoCloud) LoginMethods() []driver.LoginMethod {
-	return []driver.LoginMethod{{Name: loginMethodQR}}
+	return []driver.LoginMethod{{Name: loginMethodQR}, {Name: loginMethodSMS}}
 }
 
 // StartLogin needs nothing from the form: every sign-in starts a new vivo
 // account session.
 func (d *VivoCloud) StartLogin(ctx context.Context, method string, _ json.RawMessage) (driver.LoginFlow, error) {
+	if method == loginMethodSMS {
+		return newSMSFlow(), nil
+	}
 	if method != loginMethodQR {
 		return nil, storagelogin.ErrMethod
 	}

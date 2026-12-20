@@ -21,7 +21,7 @@ var config = driver.Config{
 	LocalSort:         true,
 	CheckStatus:       true,
 	NoOverwriteUpload: true,
-	Alert:             "info|Sign in on this page: scan the QR code with a vivo phone signed in to the vivo account.",
+	Alert:             "info|Sign in on this page: scan the QR code with a vivo phone, or use the SMS code of the vivo account.",
 }
 
 func init() {

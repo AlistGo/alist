@@ -201,12 +201,15 @@ func (d *VivoCloud) List(ctx context.Context, dir model.Obj, _ model.ListArgs) (
 	}
 	var objs []model.Obj
 	seen := map[string]bool{}
+	// Adjacent pages can overlap completely. Only a repeated cursor means
+	// the same page would be requested again.
+	type cursor struct{ name, isDir, modified, metaType, size, id text }
+	cursors := make(map[cursor]bool)
 	for range listMaxPages {
 		var page listPage
 		if err := d.get(ctx, "/api/webdisk/meta/metaListByDir.do", query, &page); err != nil {
 			return nil, err
 		}
-		added := 0
 		for _, m := range page.MetaList {
 			o, err := m.object()
 			if err != nil {
@@ -217,26 +220,32 @@ func (d *VivoCloud) List(ctx context.Context, dir model.Obj, _ model.ListArgs) (
 			}
 			seen[o.ID] = true
 			objs = append(objs, o)
-			added++
 		}
-		if !page.HasMore || added == 0 {
+		if !page.HasMore {
 			return objs, nil
+		}
+		if len(page.MetaList) == 0 {
+			return nil, errors.New("vivo Cloud sent an empty folder page with more results pending")
 		}
 		// The next page starts after the last item of this one. The web
 		// app URL-encodes the name itself before the query is encoded.
 		last := page.MetaList[len(page.MetaList)-1]
-		query.Set("preName", encodeURIComponent(string(page.PreName)))
-		query.Set("preIsDir", string(page.PreIsDir))
-		modified := string(page.PreModifiedTime)
-		if modified == "" {
-			modified = string(last.ModifiedTime)
+		next := cursor{page.PreName, page.PreIsDir, page.PreModifiedTime, last.MetaType, last.TotalSize, last.MetaID}
+		if next.modified == "" {
+			next.modified = last.ModifiedTime
 		}
-		setOrDelete(query, "preModifiedTime", modified)
-		setOrDelete(query, "preMetaType", string(last.MetaType))
-		setOrDelete(query, "preSize", string(last.TotalSize))
-		setOrDelete(query, "preMetaId", string(last.MetaID))
+		if cursors[next] {
+			return nil, errors.New("vivo Cloud folder listing does not advance")
+		}
+		cursors[next] = true
+		query.Set("preName", encodeURIComponent(string(next.name)))
+		query.Set("preIsDir", string(next.isDir))
+		setOrDelete(query, "preModifiedTime", string(next.modified))
+		setOrDelete(query, "preMetaType", string(next.metaType))
+		setOrDelete(query, "preSize", string(next.size))
+		setOrDelete(query, "preMetaId", string(next.id))
 	}
-	return objs, nil
+	return nil, errors.New("vivo Cloud folder listing does not end")
 }
 
 func setOrDelete(q url.Values, key, value string) {
