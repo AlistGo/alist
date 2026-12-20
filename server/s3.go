@@ -24,7 +24,13 @@ func S3(g *gin.RouterGroup) {
 		})
 		return
 	}
-	h, _ := s3.NewServer(context.Background())
+	h, err := s3.NewServer(context.Background())
+	if err != nil {
+		g.Any("/*path", func(c *gin.Context) {
+			common.ErrorStrResp(c, "S3 server is misconfigured: "+err.Error(), 403)
+		})
+		return
+	}
 
 	g.Any("/*path", func(c *gin.Context) {
 		adjustedPath := strings.TrimPrefix(c.Request.URL.Path, path.Join(conf.URL.Path, "/s3"))
@@ -34,6 +40,12 @@ func S3(g *gin.RouterGroup) {
 }
 
 func S3Server(g *gin.RouterGroup) {
-	h, _ := s3.NewServer(context.Background())
+	h, err := s3.NewServer(context.Background())
+	if err != nil {
+		g.Any("/*path", func(c *gin.Context) {
+			common.ErrorStrResp(c, "S3 server is misconfigured: "+err.Error(), 403)
+		})
+		return
+	}
 	g.Any("/*path", gin.WrapH(h))
 }

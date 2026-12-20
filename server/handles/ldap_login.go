@@ -16,6 +16,7 @@ import (
 	"github.com/alist-org/alist/v3/pkg/utils/random"
 	"github.com/alist-org/alist/v3/server/common"
 	"github.com/gin-gonic/gin"
+	"github.com/pquerna/otp/totp"
 	"gopkg.in/ldap.v3"
 )
 
@@ -73,7 +74,7 @@ func loginLdap(c *gin.Context, req *LoginReq) {
 	searchRequest := ldap.NewSearchRequest(
 		ldapUserSearchBase,
 		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
-		fmt.Sprintf(ldapUserSearchFilter, req.Username),
+		fmt.Sprintf(ldapUserSearchFilter, ldap.EscapeFilter(req.Username)),
 		[]string{"dn"},
 		nil,
 	)
@@ -84,8 +85,9 @@ func loginLdap(c *gin.Context, req *LoginReq) {
 		return
 	}
 	if len(sr.Entries) != 1 {
-		utils.Log.Errorf("User does not exist or too many entries returned")
-		common.ErrorResp(c, err, 500)
+		utils.Log.Errorf("LDAP user does not exist or too many entries returned")
+		common.ErrorStrResp(c, invalidLoginCredentialsMsg, 400)
+		loginCache.Set(ip, count+1)
 		return
 	}
 	userDN := sr.Entries[0].DN
@@ -103,10 +105,32 @@ func loginLdap(c *gin.Context, req *LoginReq) {
 	// Auth finished
 
 	user, err := op.GetUserByName(req.Username)
-	if err != nil {
+	if err == nil {
+		// Never map an LDAP identity onto a local privileged or reserved account:
+		// otherwise anyone who knows the directory password of an entry named
+		// "admin" (or any local administrator) would receive that local session.
+		if user.IsAdmin() || user.Username == "admin" || user.Username == "guest" {
+			utils.Log.Errorf("LDAP login is not allowed to map to local privileged account: %s", req.Username)
+			common.ErrorStrResp(c, "ldap login is not allowed for this account", 403)
+			loginCache.Set(ip, count+1)
+			return
+		}
+		if user.Disabled {
+			common.ErrorStrResp(c, "user is disabled", 403)
+			return
+		}
+	} else {
 		user, err = ladpRegister(req.Username)
 		if err != nil {
 			common.ErrorResp(c, err, 400)
+			loginCache.Set(ip, count+1)
+			return
+		}
+	}
+	// Enforce 2FA for accounts that enabled it, consistently with password login.
+	if user.OtpSecret != "" {
+		if !totp.Validate(req.OtpCode, user.OtpSecret) {
+			common.ErrorStrResp(c, "Invalid 2FA code", 402)
 			loginCache.Set(ip, count+1)
 			return
 		}

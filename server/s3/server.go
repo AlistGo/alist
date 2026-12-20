@@ -5,26 +5,43 @@ package s3
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math/rand"
 	"net/http"
 
 	"github.com/alist-org/gofakes3"
 )
 
-// Make a new S3 Server to serve the remote
+// Make a new S3 Server to serve the remote.
+// Both the access key id and the secret access key must be configured;
+// otherwise gofakes3 would skip request authentication entirely.
 func NewServer(ctx context.Context) (h http.Handler, err error) {
+	authList := authlistResolver()
+	if len(authList) == 0 {
+		return nil, errors.New("s3 access key id and secret access key must both be configured when s3 is enabled")
+	}
+	return newServer(ctx, authList), nil
+}
+
+// newTestServer builds a server without V4 auth enforcement for tests that
+// exercise backend behaviour (list/multipart) rather than authentication.
+func newTestServer(ctx context.Context) http.Handler {
+	return newServer(ctx, nil)
+}
+
+func newServer(ctx context.Context, authList map[string]string) http.Handler {
 	var newLogger logger
-	faker := gofakes3.New(
-		newBackend(),
-		// gofakes3.WithHostBucket(!opt.pathBucketMode),
+	opts := []gofakes3.Option{
 		gofakes3.WithLogger(newLogger),
 		gofakes3.WithRequestID(rand.Uint64()),
 		gofakes3.WithoutVersioning(),
-		gofakes3.WithV4Auth(authlistResolver()),
 		gofakes3.WithIntegrityCheck(true), // Check Content-MD5 if supplied
-	)
-
-	return multipartInitXML(faker.Server()), nil
+	}
+	if len(authList) > 0 {
+		opts = append(opts, gofakes3.WithV4Auth(authList))
+	}
+	faker := gofakes3.New(newBackend(), opts...)
+	return multipartInitXML(faker.Server())
 }
 
 // gofakes3 v0.0.7 uses the Go type name as the XML root for this response.

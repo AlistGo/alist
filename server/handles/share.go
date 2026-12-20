@@ -12,14 +12,16 @@ import (
 	"time"
 
 	"github.com/alist-org/alist/v3/internal/db"
-	shareauth "github.com/alist-org/alist/v3/internal/share"
-
+	"github.com/alist-org/alist/v3/internal/errs"
 	"github.com/alist-org/alist/v3/internal/fs"
 	"github.com/alist-org/alist/v3/internal/model"
+	"github.com/alist-org/alist/v3/internal/op"
 	"github.com/alist-org/alist/v3/pkg/utils"
 	"github.com/alist-org/alist/v3/pkg/utils/random"
 	"github.com/alist-org/alist/v3/server/common"
 	"github.com/gin-gonic/gin"
+	pkgerrors "github.com/pkg/errors"
+	shareauth "github.com/alist-org/alist/v3/internal/share"
 )
 
 const shareAccessTokenLifetime = 24 * time.Hour
@@ -444,6 +446,20 @@ func CreateShare(c *gin.Context) {
 		return
 	}
 	if !common.CanReadPathByRole(user, reqPath) {
+		common.ErrorStrResp(c, "you have no permission", 403)
+		return
+	}
+	meta, err := op.GetNearestMeta(reqPath)
+	if err != nil {
+		if !errors.Is(pkgerrors.Cause(err), errs.MetaNotFound) {
+			common.ErrorResp(c, err, 500, true)
+			return
+		}
+	}
+	// Public shares bypass the meta password / hide rules of the shared path,
+	// so only users who can already access the path without a meta password may
+	// create one.
+	if !common.CanAccessWithRoles(user, meta, reqPath, "") {
 		common.ErrorStrResp(c, "you have no permission", 403)
 		return
 	}

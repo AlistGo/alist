@@ -2,6 +2,7 @@ package handles
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/alist-org/alist/v3/internal/op"
@@ -43,8 +44,47 @@ func generateState(clientID, ip string) string {
 }
 
 func verifyState(clientID, ip, state string) bool {
-	value, ok := stateCache.Get(_keyState(clientID, state))
-	return ok && value == ip
+	if state == "" {
+		return false
+	}
+	key := _keyState(clientID, state)
+	value, ok := stateCache.Get(key)
+	if !ok || value != ip {
+		return false
+	}
+	// State is single-use.
+	stateCache.Del(key)
+	return true
+}
+
+// ssoPostMessageHTML builds the callback page that hands data back to the
+// opener window. Values are JSON-encoded (encoding/json escapes <, > and &),
+// so IdP-controlled strings cannot break out of the script tag.
+func ssoPostMessageHTML(payload map[string]string) string {
+	data, _ := json.Marshal(payload)
+	return fmt.Sprintf(`<!DOCTYPE html>
+				<head></head>
+				<body>
+				<script>
+				window.opener.postMessage(%s, "*")
+				window.close()
+				</script>
+				</body>`, data)
+}
+
+// checkSSOUserBeforeLogin rejects disabled accounts and accounts with 2FA
+// enabled: SSO callbacks cannot provide a TOTP code, so allowing them would
+// bypass the account's second factor.
+func checkSSOUserBeforeLogin(c *gin.Context, user *model.User) bool {
+	if user.Disabled {
+		common.ErrorStrResp(c, "user is disabled", 403)
+		return false
+	}
+	if user.OtpSecret != "" {
+		common.ErrorStrResp(c, "2FA is enabled for this account, please sign in with password and 2FA code", 403)
+		return false
+	}
+	return true
 }
 
 func ssoRedirectUri(c *gin.Context, useCompatibility bool, method string) string {
@@ -75,6 +115,7 @@ func SSOLoginRedirect(c *gin.Context) {
 	urlValues.Add("response_type", "code")
 	urlValues.Add("redirect_uri", redirectUri)
 	urlValues.Add("client_id", clientId)
+	urlValues.Set("state", generateState(clientId, c.ClientIP()))
 	switch platform {
 	case "Github":
 		rUrl = "https://github.com/login/oauth/authorize?"
@@ -95,15 +136,13 @@ func SSOLoginRedirect(c *gin.Context) {
 		endpoint := strings.TrimSuffix(setting.GetStr(conf.SSOEndpointName), "/")
 		rUrl = endpoint + "/login/oauth/authorize?"
 		urlValues.Add("scope", "profile")
-		urlValues.Add("state", endpoint)
 	case "OIDC":
 		oauth2Config, err := GetOIDCClient(c, useCompatibility, redirectUri, method)
 		if err != nil {
 			common.ErrorStrResp(c, err.Error(), 400)
 			return
 		}
-		state := generateState(clientId, c.ClientIP())
-		c.Redirect(http.StatusFound, oauth2Config.AuthCodeURL(state))
+		c.Redirect(http.StatusFound, oauth2Config.AuthCodeURL(urlValues.Get("state")))
 		return
 	default:
 		common.ErrorStrResp(c, "invalid platform", 400)
@@ -237,18 +276,10 @@ func OIDCLoginCallback(c *gin.Context) {
 	}
 	if method == "get_sso_id" {
 		if useCompatibility {
-			c.Redirect(302, common.GetApiUrl(c.Request)+"/@manage?sso_id="+userID)
+			c.Redirect(302, common.GetApiUrl(c.Request)+"/@manage?sso_id="+url.QueryEscape(userID))
 			return
 		}
-		html := fmt.Sprintf(`<!DOCTYPE html>
-				<head></head>
-				<body>
-				<script>
-				window.opener.postMessage({"sso_id": "%s"}, "*")
-				window.close()
-				</script>
-				</body>`, userID)
-		c.Data(200, "text/html; charset=utf-8", []byte(html))
+		c.Data(200, "text/html; charset=utf-8", []byte(ssoPostMessageHTML(map[string]string{"sso_id": userID})))
 		return
 	}
 	if method == "sso_get_token" {
@@ -260,6 +291,9 @@ func OIDCLoginCallback(c *gin.Context) {
 				return
 			}
 		}
+		if !checkSSOUserBeforeLogin(c, user) {
+			return
+		}
 		deviceKey, ok := activateDeviceOnLogin(c, user)
 		if !ok {
 			return
@@ -267,20 +301,13 @@ func OIDCLoginCallback(c *gin.Context) {
 		token, err := common.GenerateToken(user)
 		if err != nil {
 			common.ErrorResp(c, err, 400)
-		}
-		if useCompatibility {
-			c.Redirect(302, common.GetApiUrl(c.Request)+"/@login?token="+token)
 			return
 		}
-		html := fmt.Sprintf(`<!DOCTYPE html>
-				<head></head>
-				<body>
-				<script>
-				window.opener.postMessage({"token":"%s","device_key":"%s"}, "*")
-				window.close()
-				</script>
-				</body>`, token, deviceKey)
-		c.Data(200, "text/html; charset=utf-8", []byte(html))
+		if useCompatibility {
+			c.Redirect(302, common.GetApiUrl(c.Request)+"/@login?token="+url.QueryEscape(token))
+			return
+		}
+		c.Data(200, "text/html; charset=utf-8", []byte(ssoPostMessageHTML(map[string]string{"token": token, "device_key": deviceKey})))
 		return
 	}
 }
@@ -351,6 +378,10 @@ func SSOLoginCallback(c *gin.Context) {
 		common.ErrorStrResp(c, "invalid platform", 400)
 		return
 	}
+	if !verifyState(clientId, c.ClientIP(), c.Query("state")) {
+		common.ErrorStrResp(c, "incorrect or expired state parameter", 400)
+		return
+	}
 	callbackCode := c.Query(authField)
 	if callbackCode == "" {
 		common.ErrorStrResp(c, "No code provided", 400)
@@ -407,18 +438,10 @@ func SSOLoginCallback(c *gin.Context) {
 	}
 	if argument == "get_sso_id" {
 		if usecompatibility {
-			c.Redirect(302, common.GetApiUrl(c.Request)+"/@manage?sso_id="+userID)
+			c.Redirect(302, common.GetApiUrl(c.Request)+"/@manage?sso_id="+url.QueryEscape(userID))
 			return
 		}
-		html := fmt.Sprintf(`<!DOCTYPE html>
-				<head></head>
-				<body>
-				<script>
-				window.opener.postMessage({"sso_id": "%s"}, "*")
-				window.close()
-				</script>
-				</body>`, userID)
-		c.Data(200, "text/html; charset=utf-8", []byte(html))
+		c.Data(200, "text/html; charset=utf-8", []byte(ssoPostMessageHTML(map[string]string{"sso_id": userID})))
 		return
 	}
 	username := utils.Json.Get(resp.Body(), usernameField).ToString()
@@ -430,6 +453,9 @@ func SSOLoginCallback(c *gin.Context) {
 			return
 		}
 	}
+	if !checkSSOUserBeforeLogin(c, user) {
+		return
+	}
 	deviceKey, ok := activateDeviceOnLogin(c, user)
 	if !ok {
 		return
@@ -437,18 +463,11 @@ func SSOLoginCallback(c *gin.Context) {
 	token, err := common.GenerateToken(user)
 	if err != nil {
 		common.ErrorResp(c, err, 400)
-	}
-	if usecompatibility {
-		c.Redirect(302, common.GetApiUrl(c.Request)+"/@login?token="+token)
 		return
 	}
-	html := fmt.Sprintf(`<!DOCTYPE html>
-							<head></head>
-							<body>
-							<script>
-							window.opener.postMessage({"token":"%s","device_key":"%s"}, "*")
-							window.close()
-							</script>
-							</body>`, token, deviceKey)
-	c.Data(200, "text/html; charset=utf-8", []byte(html))
+	if usecompatibility {
+		c.Redirect(302, common.GetApiUrl(c.Request)+"/@login?token="+url.QueryEscape(token))
+		return
+	}
+	c.Data(200, "text/html; charset=utf-8", []byte(ssoPostMessageHTML(map[string]string{"token": token, "device_key": deviceKey})))
 }

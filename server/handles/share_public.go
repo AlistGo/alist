@@ -1,16 +1,90 @@
 package handles
 
 import (
+	"errors"
 	stdpath "path"
+	"strings"
 	"time"
 
 	"github.com/alist-org/alist/v3/internal/db"
-	shareauth "github.com/alist-org/alist/v3/internal/share"
-
+	"github.com/alist-org/alist/v3/internal/errs"
 	"github.com/alist-org/alist/v3/internal/fs"
+	"github.com/alist-org/alist/v3/internal/model"
+	"github.com/alist-org/alist/v3/internal/op"
+	"github.com/alist-org/alist/v3/pkg/utils"
 	"github.com/alist-org/alist/v3/server/common"
+	"github.com/dlclark/regexp2"
 	"github.com/gin-gonic/gin"
+	pkgerrors "github.com/pkg/errors"
+	shareauth "github.com/alist-org/alist/v3/internal/share"
 )
+
+// publicSharePathBlocked reports whether the nearest meta of targetPath hides
+// it or requires a meta password, which anonymous share visitors cannot supply.
+func publicSharePathBlocked(targetPath string) (bool, error) {
+	meta, err := op.GetNearestMeta(targetPath)
+	if err != nil {
+		if errors.Is(pkgerrors.Cause(err), errs.MetaNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if meta == nil {
+		return false, nil
+	}
+	if meta.Hide != "" && common.IsApply(meta.Path, stdpath.Dir(targetPath), meta.HSub) {
+		for _, hide := range strings.Split(meta.Hide, "\n") {
+			re, err := regexp2.Compile(hide, regexp2.None)
+			if err != nil {
+				continue
+			}
+			if matched, _ := re.MatchString(stdpath.Base(targetPath)); matched {
+				return true, nil
+			}
+		}
+	}
+	if meta.Password != "" && (utils.PathEqual(meta.Path, targetPath) || meta.PSub) {
+		return true, nil
+	}
+	return false, nil
+}
+
+// ensurePublicSharePathAccessible rejects paths that are protected by a meta
+// password or hidden by meta rules, mirroring CanAccessWithRoles for anonymous
+// share visitors (who have no role permissions).
+func ensurePublicSharePathAccessible(c *gin.Context, targetPath string) bool {
+	blocked, err := publicSharePathBlocked(targetPath)
+	if err != nil {
+		common.ErrorResp(c, err, 500, true)
+		return false
+	}
+	if blocked {
+		common.ErrorStrResp(c, "path is protected", 403)
+		return false
+	}
+	return true
+}
+
+// filterVisibleShareObjs drops children that are hidden or meta-password
+// protected, since anonymous share visitors cannot pass those checks.
+func filterVisibleShareObjs(share *model.Share, relPath string, objs []model.Obj) ([]model.Obj, error) {
+	filtered := make([]model.Obj, 0, len(objs))
+	for _, item := range objs {
+		itemTargetPath, _, err := resolveShareTarget(share, stdpath.Join(relPath, item.GetName()))
+		if err != nil {
+			continue
+		}
+		blocked, err := publicSharePathBlocked(itemTargetPath)
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered, nil
+}
 
 func GetPublicShareInfo(c *gin.Context) {
 	shareID := c.Query("share_id")
@@ -113,6 +187,9 @@ func ListPublicShare(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
+	if !ensurePublicSharePathAccessible(c, targetPath) {
+		return
+	}
 	obj, err := fs.Get(c, targetPath, &fs.GetArgs{})
 	if err != nil {
 		common.ErrorResp(c, err, 404)
@@ -127,15 +204,15 @@ func ListPublicShare(c *gin.Context) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
-	total, pageObjs := pagination(objs, &req.PageReq)
+	visibleObjs, err := filterVisibleShareObjs(share, relPath, objs)
+	if err != nil {
+		common.ErrorResp(c, err, 500, true)
+		return
+	}
+	total, pageObjs := pagination(visibleObjs, &req.PageReq)
 	content := make([]PublicShareObjResp, 0, len(pageObjs))
 	for _, item := range pageObjs {
-		itemRelPath := relPath
-		if itemRelPath == "/" {
-			itemRelPath = stdpath.Join("/", item.GetName())
-		} else {
-			itemRelPath = stdpath.Join(relPath, item.GetName())
-		}
+		itemRelPath := stdpath.Join(relPath, item.GetName())
 		itemTargetPath, _, err := resolveShareTarget(share, itemRelPath)
 		if err != nil {
 			continue
@@ -175,6 +252,9 @@ func GetPublicShare(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
+	if !ensurePublicSharePathAccessible(c, targetPath) {
+		return
+	}
 	obj, err := fs.Get(c, targetPath, &fs.GetArgs{})
 	if err != nil {
 		common.ErrorResp(c, err, 404)
@@ -211,6 +291,9 @@ func ShareDown(c *gin.Context) {
 	targetPath, _, err := resolveShareWildcardTarget(share, c.Param("path"))
 	if err != nil {
 		common.ErrorResp(c, err, 400)
+		return
+	}
+	if !ensurePublicSharePathAccessible(c, targetPath) {
 		return
 	}
 	obj, err := fs.Get(c, targetPath, &fs.GetArgs{})
@@ -253,6 +336,9 @@ func ShareProxy(c *gin.Context) {
 	targetPath, _, err := resolveShareWildcardTarget(share, c.Param("path"))
 	if err != nil {
 		common.ErrorResp(c, err, 400)
+		return
+	}
+	if !ensurePublicSharePathAccessible(c, targetPath) {
 		return
 	}
 	obj, err := fs.Get(c, targetPath, &fs.GetArgs{})

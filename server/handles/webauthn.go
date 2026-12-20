@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/pquerna/otp/totp"
 )
 
 func BeginAuthnLogin(c *gin.Context) {
@@ -110,6 +111,21 @@ func FinishAuthnLogin(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
+	if user.Disabled {
+		common.ErrorStrResp(c, "user is disabled", 403)
+		return
+	}
+	// Enforce 2FA for accounts that enabled it, consistently with password login.
+	if user.OtpSecret != "" {
+		otpCode := c.Query("otp_code")
+		if otpCode == "" {
+			otpCode = c.GetHeader("Otp-Code")
+		}
+		if !totp.Validate(otpCode, user.OtpSecret) {
+			common.ErrorStrResp(c, "Invalid 2FA code", 402)
+			return
+		}
+	}
 
 	deviceKey, ok := activateDeviceOnLogin(c, user)
 	if !ok {
@@ -134,17 +150,20 @@ func BeginAuthnRegistration(c *gin.Context) {
 	authnInstance, err := authn.NewAuthnInstance(c.Request)
 	if err != nil {
 		common.ErrorResp(c, err, 400)
+		return
 	}
 
 	options, sessionData, err := authnInstance.BeginRegistration(user)
 
 	if err != nil {
 		common.ErrorResp(c, err, 400)
+		return
 	}
 
 	val, err := json.Marshal(sessionData)
 	if err != nil {
 		common.ErrorResp(c, err, 400)
+		return
 	}
 
 	common.SuccessResp(c, gin.H{

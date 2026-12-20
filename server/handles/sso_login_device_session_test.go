@@ -98,6 +98,8 @@ func TestSSOLoginReactivatesInactiveDeviceSession(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("GET", "/api/auth/sso_callback?method=sso_get_token&code=test-code", nil)
+	state := generateState("test-client", c.ClientIP())
+	c.Request.URL.RawQuery += "&state=" + state
 	c.Request.Header.Set("Client-Id", clientID)
 	SSOLoginCallback(c)
 

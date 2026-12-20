@@ -59,10 +59,7 @@ func TestMultipartUpload(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewServer(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	handler := newTestServer(ctx)
 
 	request := func(method, path, body string, wantStatus int) *httptest.ResponseRecorder {
 		t.Helper()

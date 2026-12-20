@@ -151,7 +151,7 @@ func prefixParser(p *gofakes3.Prefix) (path, remaining string) {
 func authlistResolver() map[string]string {
 	s3accesskeyid := setting.GetStr(conf.S3AccessKeyId)
 	s3secretaccesskey := setting.GetStr(conf.S3SecretAccessKey)
-	if s3accesskeyid == "" && s3secretaccesskey == "" {
+	if s3accesskeyid == "" || s3secretaccesskey == "" {
 		return nil
 	}
 	authList := make(map[string]string)

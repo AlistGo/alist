@@ -65,10 +65,7 @@ func TestListObjectsDirectoryMarkerLastModified(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewServer(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	handler := newTestServer(context.Background())
 
 	for _, version := range []string{"1", "2"} {
 		for _, prefix := range []string{"photos/", "empty/", "missing/", "photos/photo"} {

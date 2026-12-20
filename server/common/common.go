@@ -47,9 +47,13 @@ func ErrorWithDataResp(c *gin.Context, err error, code int, data interface{}, l 
 			log.Errorf("%v", err)
 		}
 	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
 	c.JSON(200, Resp[interface{}]{
 		Code:    code,
-		Message: hidePrivacy(err.Error()),
+		Message: hidePrivacy(msg),
 		Data:    data,
 	})
 	c.Abort()
