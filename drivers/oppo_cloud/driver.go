@@ -82,6 +82,11 @@ func (d *OPPOCloud) Init(ctx context.Context) error {
 	s := &session{jar: jar, client: newClient(jar, 30*time.Second), download: newClient(nil, 0)}
 	// one page of the root folder tells whether the session still works
 	if _, _, err = d.listPage(ctx, s, d.RootFolderID, listCursor{lastID: "0", inquiryIsDir: "true", updatedTime: "0"}); err != nil {
+		if strings.Contains(err.Error(), "HTTP 401") {
+			if st, stErr := cloudDeviceStatus(ctx, s.client, s.jar); stErr == nil && st.Valid && !st.TrustedDevice {
+				return errUntrustedDevice
+			}
+		}
 		return err
 	}
 	d.mu.Lock()
@@ -190,6 +195,9 @@ func (d *OPPOCloud) listPage(ctx context.Context, s *session, parentID string, c
 		inquiryIsDir: string(page.Page.NextInquiryIsDir),
 		updatedTime:  string(page.Page.UpdatedTime),
 	}
+	if *next == (listCursor{}) {
+		return nil, nil, errors.New("OPPO Cloud sent no cursor for the next folder page")
+	}
 	if next.inquiryIsDir == "" {
 		next.inquiryIsDir = "false"
 	}
@@ -207,12 +215,17 @@ func (d *OPPOCloud) List(ctx context.Context, dir model.Obj, args model.ListArgs
 		return nil, err
 	}
 	cur := &listCursor{lastID: "0", inquiryIsDir: "true", updatedTime: "0"}
+	cursors := make(map[listCursor]bool)
 	seen := map[string]bool{}
 	var objs []model.Obj
 	for n := 0; cur != nil; n++ {
 		if n >= maxListPages {
 			return nil, errors.New("OPPO Cloud folder listing does not end")
 		}
+		if cursors[*cur] {
+			return nil, errors.New("OPPO Cloud folder listing does not advance")
+		}
+		cursors[*cur] = true
 		items, next, err := d.listPage(ctx, s, dir.GetID(), *cur)
 		if err != nil {
 			return nil, err
@@ -223,9 +236,6 @@ func (d *OPPOCloud) List(ctx context.Context, dir model.Obj, args model.ListArgs
 			}
 			seen[string(it.GlobalID)] = true
 			objs = append(objs, it.obj(dir.GetID()))
-		}
-		if next != nil && *next == *cur {
-			return nil, errors.New("OPPO Cloud folder listing does not advance")
 		}
 		cur = next
 	}

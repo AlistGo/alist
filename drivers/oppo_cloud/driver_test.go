@@ -39,6 +39,15 @@ func TestInitNeedsSignIn(t *testing.T) {
 	}
 }
 
+func TestInitUntrustedDevice(t *testing.T) {
+	f := newFakeOPPO(t)
+	f.untrustedDevice = true
+	d := &OPPOCloud{Addition: Addition{Cookie: tokenKey + "=" + fakeTokenKey}}
+	if err := d.Init(context.Background()); err != errUntrustedDevice {
+		t.Fatalf("want the untrusted-device error, got %v", err)
+	}
+}
+
 func TestInitExpired(t *testing.T) {
 	f := newFakeOPPO(t)
 	f.expired = true
@@ -81,6 +90,35 @@ func TestList(t *testing.T) {
 	if _, err := d.List(context.Background(), &model.Object{ID: "999", IsFolder: true}, model.ListArgs{}); err == nil ||
 		!strings.Contains(err.Error(), "no such folder") {
 		t.Fatalf("missing folder: %v", err)
+	}
+}
+
+func TestListRejectsBrokenCursors(t *testing.T) {
+	const first = `{"final":false,"page":{"lastId":1,"updatedTime":10},"itemList":[{"globalId":1,"name":"first"}]}`
+	const second = `{"final":false,"page":{"lastId":1,"updatedTime":20}}`
+	for _, tc := range []struct {
+		name  string
+		pages []string
+	}{
+		{"missing", []string{`{"final":false,"itemList":[]}`}},
+		{"repeated", []string{first, first}},
+		{"cycle", []string{first, second, first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, d := signedIn(t)
+			f.mu.Lock()
+			f.listPages = tc.pages
+			f.mu.Unlock()
+			got, err := d.List(context.Background(), root(d), model.ListArgs{})
+			if err == nil || got != nil {
+				t.Fatalf("expected an error without partial results, got %v, %v", got, err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if calls := f.listCalls - 1; calls != len(tc.pages) {
+				t.Fatalf("requested %d pages, want %d", calls, len(tc.pages))
+			}
+		})
 	}
 }
 
