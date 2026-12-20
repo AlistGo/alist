@@ -68,6 +68,8 @@ const (
 //	xunlei_review_console  Thunder: run the Copy command in the console of URL,
 //	                   pass the SMS check there, paste the creditkey it prints.
 //	enter_captcha      Enter the characters shown in the image (input: captcha).
+//	solve_widget_captcha  Complete the verification check in the page.
+//	verify_identify    Complete the extra HeyTap verification in the page.
 //	waiting            Waiting for the provider…
 //
 // A driver may add a prompt; it then needs an entry in alist-web.
@@ -85,6 +87,9 @@ type LoginStep struct {
 	// page at URL, say); the page shows it with a copy button.
 	Copy   string       `json:"copy,omitempty"`
 	Inputs []LoginInput `json:"inputs,omitempty"`
+	// Captcha asks the page to render a third-party widget in a sandbox.
+	// The user solves it; the page then submits the token as input.
+	Captcha *LoginCaptcha `json:"captcha,omitempty"`
 	// Actions are extra buttons (resend a code, switch to SMS). Pressing one
 	// submits input {"action": name}; the label is translated from
 	// storages.login.actions.<name>.
@@ -101,4 +106,15 @@ type LoginInput struct {
 	Length int    `json:"length,omitempty"`
 	// Secret hides the typed value.
 	Secret bool `json:"secret,omitempty"`
+}
+
+// LoginCaptcha is a widget the storage page loads in a sandboxed iframe.
+// Provider is "dingxiang" or "heytap". Mode is "heytap", "vivo" or
+// "identify": the page uses it to pick the widget API and the input names
+// it submits.
+type LoginCaptcha struct {
+	Provider string         `json:"provider"`
+	Mode     string         `json:"mode"`
+	Script   string         `json:"script"`
+	Params   map[string]any `json:"params,omitempty"`
 }
