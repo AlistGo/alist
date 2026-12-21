@@ -138,6 +138,7 @@ jobs:
   desktop:
     needs:
       - release
+    if: github.repository == 'AlistGo/alist'
     name: Beta Release Desktop
     runs-on: ubuntu-latest
     steps:

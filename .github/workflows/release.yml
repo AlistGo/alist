@@ -83,6 +83,7 @@ jobs:
 
   release_desktop:
     needs: release
+    if: github.repository == 'AlistGo/alist'
     name: Release desktop
     runs-on: ubuntu-latest
     steps:
