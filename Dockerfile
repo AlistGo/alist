@@ -2,7 +2,7 @@ FROM golang:1.26.10-alpine AS builder
 LABEL stage=go-builder
 WORKDIR /app/
 ENV GOTOOLCHAIN=local
-RUN apk add --no-cache bash curl gcc git musl-dev
+RUN apk add --no-cache bash curl gcc git musl-dev nodejs npm
 COPY go.mod go.sum ./
 RUN go mod download
 COPY ./ ./

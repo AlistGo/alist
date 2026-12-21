@@ -16,6 +16,9 @@ with open('calls', 'a') as f: f.write(name + ' ' + ' '.join(args) + '\\n')
 if os.environ.get('FAIL') == name: sys.exit(42)
 if name == 'git':
     if '--verify' in args: sys.exit(1)
+    if args and args[0] == 'clone':
+        pathlib.Path(args[-1]).mkdir(parents=True, exist_ok=True)
+        sys.exit(0)
     print('v3.65.0' if 'describe' in args else 'abcdef')
 elif name == 'wget': print('{"tag_name": "v3.65.0"}')
 elif name == 'curl':
@@ -32,6 +35,10 @@ elif name == 'tar':
     elif '-czvf' in args: pathlib.Path(args[args.index('-czvf')+1]).write_text('packed')
 elif name == 'go' and 'build' in args:
     out = pathlib.Path(args[args.index('-o')+1]); out.parent.mkdir(parents=True, exist_ok=True); out.write_text('binary')
+elif name == 'pnpm':
+    if 'build' in args:
+        pathlib.Path('dist').mkdir(exist_ok=True)
+        pathlib.Path('dist/index.html').write_text('index')
 elif name == 'xgo':
     for target in ['linux-amd64', 'darwin-arm64', 'windows-amd64.exe']:
         pathlib.Path('alist-' + target).write_text('binary')
@@ -54,7 +61,7 @@ class ReleaseBuildTests(unittest.TestCase):
         (cwd / '.github/scripts').mkdir(parents=True)
         shutil.copy(ROOT / '.github/scripts/build-freebsd.sh', cwd / '.github/scripts')
         (cwd / 'mock-bin').mkdir()
-        for name in ['git', 'wget', 'curl', 'tar', 'go', 'sudo', 'docker', 'xgo', 'upx']:
+        for name in ['git', 'wget', 'curl', 'tar', 'go', 'sudo', 'docker', 'xgo', 'upx', 'pnpm']:
             p = cwd / 'mock-bin' / name
             p.write_text(MOCK)
             p.chmod(0o755)
@@ -67,7 +74,8 @@ class ReleaseBuildTests(unittest.TestCase):
 
     def test_download_and_compile_failures_stop_before_packaging(self):
         for target in ['linux_musl', 'linux_musl_arm', 'freebsd', 'docker', 'docker-multiplatform']:
-            for fail in ['curl', 'go']:
+            fails = ['curl', 'go'] if target in ('linux_musl', 'linux_musl_arm', 'freebsd') else ['git', 'go']
+            for fail in fails:
                 with self.subTest(target=target, fail=fail):
                     cwd, result = self.run_build('release', target, fail)
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -87,7 +95,7 @@ class ReleaseBuildTests(unittest.TestCase):
                 self.assertNotIn('musl.cc', calls)
                 if target == 'freebsd':
                     self.assertTrue((cwd / 'build/compress/alist-freebsd-i386.tar.gz').exists())
-                    self.assertIn('WebVersion=v3.65.0', calls)
+                    self.assertIn('WebVersion=abcdef', calls)
                     self.assertIn('-tags=jsoniter', calls)
 
     def test_zip_rejects_empty_build_and_skips_metadata_network(self):
@@ -106,9 +114,10 @@ class ReleaseBuildTests(unittest.TestCase):
 
     def test_shared_web_download_failures(self):
         for mode, target in [('dev', ''), ('dev', 'web'), ('beta', 'web'), ('release', ''), ('release', 'android')]:
-            with self.subTest(mode=mode, target=target):
-                _, result = self.run_build(mode, target, 'curl')
-                self.assertNotEqual(result.returncode, 0)
+            for fail in ['git', 'pnpm']:
+                with self.subTest(mode=mode, target=target, fail=fail):
+                    _, result = self.run_build(mode, target, fail)
+                    self.assertNotEqual(result.returncode, 0)
 
     def test_xgo_uses_patched_container_and_stops_on_failure(self):
         for fail in ['', 'docker', 'xgo']:

@@ -6,6 +6,7 @@ mode=${1:-}
 target=${2:-}
 set -- "$mode" "$target"
 musl_base="https://github.com/go-cross/musl-toolchain-archive/releases/download/2025.06.05/"
+web_repo="${WEB_REPO:-https://github.com/yuxuebao/alist-web.git}"
 
 appName="alist"
 builtAt="$(date +'%F %T %z')"
@@ -26,7 +27,8 @@ elif [ "$1" = "release" ]; then
     git tag -d beta
   fi
   version=$(git describe --abbrev=0 --tags)
-  webVersion=$(wget -qO- -t1 -T2 "https://api.github.com/repos/alist-org/alist-web/releases/latest" | grep "tag_name" | head -n 1 | awk -F ":" '{print $2}' | sed 's/\"//g;s/,//g;s/ //g')
+  webVersion=$(git ls-remote "$web_repo" refs/heads/main 2>/dev/null | cut -c1-7 || true)
+  webVersion=${webVersion:-dev}
 else
   version="$1"
   webVersion="dev"
@@ -44,20 +46,39 @@ ldflags="\
 -X 'github.com/alist-org/alist/v3/internal/conf.WebVersion=$webVersion' \
 "
 
-FetchWebDev() {
-  curl --fail --location --retry 3 --connect-timeout 30 https://codeload.github.com/alist-org/web-dist/tar.gz/refs/heads/dev -o web-dist-dev.tar.gz
-  tar -zxvf web-dist-dev.tar.gz
-  rm -rf public/dist
-  mv -f web-dist-dev/dist public
-  rm -rf web-dist-dev web-dist-dev.tar.gz
+EnsurePnpm() {
+  if command -v pnpm >/dev/null 2>&1; then
+    return
+  fi
+  if command -v corepack >/dev/null 2>&1 && corepack enable 2>/dev/null; then
+    corepack prepare pnpm@9.9.0 --activate
+  elif command -v npm >/dev/null 2>&1; then
+    npm install -g pnpm@9.9.0
+  else
+    echo "pnpm not found and cannot be installed" >&2
+    return 1
+  fi
 }
 
-FetchWebRelease() {
-  curl --fail --location --retry 3 --connect-timeout 30 https://github.com/alist-org/alist-web/releases/latest/download/dist.tar.gz -o dist.tar.gz
-  tar -zxvf dist.tar.gz
+FetchWeb() {
+  local web_dir="alist-web-src"
+  local dist_readme=""
+  rm -rf "$web_dir"
+  git clone --depth 1 --recurse-submodules --shallow-submodules "$web_repo" "$web_dir"
+  EnsurePnpm
+  (cd "$web_dir" && pnpm install --frozen-lockfile && pnpm build)
+  if [ -f public/dist/README.md ]; then
+    dist_readme=$(mktemp)
+    cp public/dist/README.md "$dist_readme"
+  fi
   rm -rf public/dist
-  mv -f dist public
-  rm -rf dist.tar.gz
+  mkdir -p public
+  cp -r "$web_dir/dist" public/dist
+  if [ -n "$dist_readme" ]; then
+    cp "$dist_readme" public/dist/README.md
+    rm -f "$dist_readme"
+  fi
+  rm -rf "$web_dir"
 }
 
 BuildWinArm64() {
@@ -308,7 +329,7 @@ MakeRelease() {
 }
 
 if [ "$1" = "dev" ]; then
-  FetchWebDev
+  FetchWeb
   if [ "$2" = "docker" ]; then
     BuildDocker
   elif [ "$2" = "docker-multiplatform" ]; then
@@ -319,11 +340,7 @@ if [ "$1" = "dev" ]; then
     BuildDev
   fi
 elif [ "$1" = "release" -o "$1" = "beta" ]; then
-  if [ "$1" = "beta" ]; then
-    FetchWebDev
-  else
-    FetchWebRelease
-  fi
+  FetchWeb
   if [ "$2" = "docker" ]; then
     BuildDocker
   elif [ "$2" = "docker-multiplatform" ]; then

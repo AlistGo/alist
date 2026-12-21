@@ -60,6 +60,16 @@ jobs:
           go install github.com/crazy-max/xgo@latest
           sudo apt install upx
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
       - name: Build
         run: |
           bash build.sh release
