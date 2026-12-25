@@ -320,9 +320,8 @@ var findSubFolderReg = regexp.MustCompile(`(?i)(?:folderlink|mbxfolder).+href="/
 // 获取下载页面链接
 var findDownPageParamReg = regexp.MustCompile(`<iframe.*?src="(.+?)"`)
 
-// 获取下载接口及文件 ID。下载页可能使用 ajaxm.php、ajaxfile.php 或 ajaxfiles.php，
-// 地址也可能使用单/双引号或完整 URL。
-var findAjaxURLReg = regexp.MustCompile(`(?i)((?:https?://[^'"\s]+)?/ajax(?:m|files?)\.php\?file=(\d+)\b)`)
+// 获取下载接口及文件 ID，保留页面指定的域名和查询参数。
+var findAjaxURLReg = regexp.MustCompile(`(?i)((?:https?://[^'"\x60\s]+)?/ajax(?:m|files?)\.php\?(?:[^'"\x60\s#]*&)?file=(\d+)\b(?:&[^'"\x60\s#]*)?)`)
 var findFileIDVarReg = regexp.MustCompile(`(?i)\b(?:f_id|fid)\s*=\s*['"]?(\d+)['"]?\s*;`)
 
 func findFileID(data string) (string, bool) {
@@ -414,10 +413,6 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 		baseUrl     string
 		file        FileOrFolderByShareUrl
 	)
-
-	// 删除注释
-	sharePageData = RemoveNotes(sharePageData)
-	sharePageData = RemoveJSComment(sharePageData)
 
 	// 需要密码
 	if strings.Contains(sharePageData, "pwdload") || strings.Contains(sharePageData, "passwddiv") {
@@ -517,10 +512,11 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 		rPageData = res.String()
 	}
 
-	file.Url = res.Header().Get("location")
-
-	// 触发验证
-	if res.StatusCode() != 302 {
+	switch res.StatusCode() {
+	case http.StatusFound:
+		file.Url = res.Header().Get("Location")
+	case http.StatusOK:
+		// 触发验证
 		param, err = htmlJsonToMap(rPageData)
 		if err != nil {
 			return nil, err
@@ -534,6 +530,8 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 			return nil, err
 		}
 		file.Url = utils.Json.Get(data, "url").ToString()
+	default:
+		return nil, fmt.Errorf("lanzou download: HTTP %s", res.Status())
 	}
 	return &file, nil
 }
