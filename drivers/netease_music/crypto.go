@@ -11,19 +11,17 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"math/big"
-	"strings"
 
 	"github.com/alist-org/alist/v3/pkg/utils"
 	"github.com/alist-org/alist/v3/pkg/utils/random"
 )
 
 var (
-	linuxapiKey = []byte("rFgB&h#%2?^eDg:Q")
-	eapiKey     = []byte("e82ckenh8dichen8")
-	iv          = []byte("0102030405060708")
-	presetKey   = []byte("0CoJUm6Qyw8W8jud")
-	publicKey   = []byte("-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7clFSs6sXqHauqKWqdtLkF2KexO40H1YTX8z2lSgBBOAxLsvaklV8k4cBFK9snQXE9/DDaFt6Rr7iVZMldczhC0JNgTz+SHXT6CBHuX3e9SdB1Ua44oncaTWz7OBGLbCiK45wIDAQAB\n-----END PUBLIC KEY-----")
-	stdChars    = []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+	eapiKey   = []byte("e82ckenh8dichen8")
+	iv        = []byte("0102030405060708")
+	presetKey = []byte("0CoJUm6Qyw8W8jud")
+	publicKey = []byte("-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7clFSs6sXqHauqKWqdtLkF2KexO40H1YTX8z2lSgBBOAxLsvaklV8k4cBFK9snQXE9/DDaFt6Rr7iVZMldczhC0JNgTz+SHXT6CBHuX3e9SdB1Ua44oncaTWz7OBGLbCiK45wIDAQAB\n-----END PUBLIC KEY-----")
+	stdChars  = []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 )
 
 func aesKeyPending(key []byte) []byte {
@@ -124,12 +122,5 @@ func eapi(url string, data map[string]interface{}) map[string]string {
 	params := []byte(url + "-36cd479b6b5-" + string(text) + "-36cd479b6b5-" + digest)
 	return map[string]string{
 		"params": hex.EncodeToString(aesECBEncrypt(params, eapiKey)),
-	}
-}
-
-func linuxapi(data map[string]interface{}) map[string]string {
-	text, _ := utils.Json.Marshal(data)
-	return map[string]string{
-		"eparams": strings.ToUpper(hex.EncodeToString(aesECBEncrypt(text, linuxapiKey))),
 	}
 }

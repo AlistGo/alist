@@ -1,7 +1,9 @@
 package netease_music
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"path"
 	"regexp"
@@ -48,15 +50,6 @@ func (d *NeteaseMusic) request(url, method string, opt ReqOption) ([]byte, error
 		data = eapi(opt.url, ch.merge(data))
 		re, _ := regexp.Compile(`/\w*api/`)
 		url = re.ReplaceAllString(url, "/eapi/")
-	} else if opt.crypto == "linuxapi" {
-		re, _ := regexp.Compile(`/\w*api/`)
-		data = linuxapi(map[string]interface{}{
-			"url":    re.ReplaceAllString(url, "/api/"),
-			"method": method,
-			"params": data,
-		})
-		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36")
-		url = "https://music.163.com/api/linux/forward"
 	}
 
 	if opt.ctx != nil {
@@ -78,6 +71,14 @@ func (d *NeteaseMusic) request(url, method string, opt ReqOption) ([]byte, error
 		res, err := req.Post(url)
 		if err != nil {
 			return nil, err
+		}
+		if opt.crypto == "weapi" {
+			if !res.IsSuccess() {
+				return nil, fmt.Errorf("netease music: HTTP %d", res.StatusCode())
+			}
+			if bytes.HasPrefix(bytes.TrimSpace(res.Body()), []byte("<")) {
+				return nil, fmt.Errorf("netease music: expected JSON, received HTML")
+			}
 		}
 		return res.Body(), nil
 	}
@@ -146,11 +147,12 @@ func (d *NeteaseMusic) getSongObjs(args model.ListArgs) ([]model.Obj, error) {
 
 func (d *NeteaseMusic) getSongLink(file model.Obj) (*model.Link, error) {
 	body, err := d.request(
-		"https://music.163.com/api/song/enhance/player/url", http.MethodPost, ReqOption{
-			crypto: "linuxapi",
+		"https://music.163.com/api/song/enhance/player/url/v1", http.MethodPost, ReqOption{
+			crypto: "weapi",
 			data: map[string]string{
-				"ids": "[" + file.GetID() + "]",
-				"br":  "999000",
+				"ids":        "[" + file.GetID() + "]",
+				"level":      "exhigh",
+				"encodeType": "flac",
 			},
 			cookies: []*http.Cookie{
 				{Name: "os", Value: "pc"},
@@ -167,7 +169,10 @@ func (d *NeteaseMusic) getSongLink(file model.Obj) (*model.Link, error) {
 		return nil, err
 	}
 
-	if len(resp.Data) < 1 {
+	if resp.Code != http.StatusOK {
+		return nil, fmt.Errorf("netease music: player URL request failed with code %d", resp.Code)
+	}
+	if len(resp.Data) == 0 || resp.Data[0].Url == "" {
 		return nil, errs.ObjectNotFound
 	}
 
