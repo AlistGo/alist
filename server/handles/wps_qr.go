@@ -44,7 +44,7 @@ func StartWPSQRLogin(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	owner := c.GetString("device_key")
 	if owner == "" {
-		common.ErrorStrResp(c, "请重新登录 AList", http.StatusUnauthorized)
+		common.ErrorStrResp(c, "sign in to AList again", http.StatusUnauthorized)
 		return
 	}
 	var req struct {
@@ -52,14 +52,14 @@ func StartWPSQRLogin(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	if c.Request.ContentLength != 0 && (c.ShouldBindJSON(&req) != nil || strings.ContainsAny(req.CustomUA, "\r\n")) {
-		common.ErrorStrResp(c, "WPS 扫码参数无效", http.StatusBadRequest)
+		common.ErrorStrResp(c, "invalid WPS QR request", http.StatusBadRequest)
 		return
 	}
 	id := rand.Text()
 	wpsQR.Lock()
 	if len(wpsQR.sessions) >= wpsScanLimit {
 		wpsQR.Unlock()
-		common.ErrorStrResp(c, "WPS 扫码会话过多，请稍后重试", http.StatusTooManyRequests)
+		common.ErrorStrResp(c, "too many WPS QR sessions, try again later", http.StatusTooManyRequests)
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -121,7 +121,7 @@ func wpsQRRequest(c *gin.Context) (string, string, bool) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
 	if c.ShouldBindJSON(&req) != nil || req.SessionID == "" {
-		common.ErrorStrResp(c, "缺少 WPS 扫码会话", http.StatusBadRequest)
+		common.ErrorStrResp(c, "missing WPS QR session", http.StatusBadRequest)
 		return "", "", false
 	}
 	return req.SessionID, c.GetString("device_key"), true
@@ -209,7 +209,7 @@ func hideWPSCookie(storage *model.Storage) {
 func applyWPSLogin(c *gin.Context, req *storageSaveRequest, editing bool) bool {
 	if req.Driver != "WPS" {
 		if req.WPSQRSessionID != "" {
-			common.ErrorStrResp(c, "该扫码会话仅用于 WPS 驱动", http.StatusBadRequest)
+			common.ErrorStrResp(c, "this QR session can only be used with the WPS driver", http.StatusBadRequest)
 			return false
 		}
 		return true
@@ -218,13 +218,13 @@ func applyWPSLogin(c *gin.Context, req *storageSaveRequest, editing bool) bool {
 	if editing && req.ID != 0 {
 		old, err := db.GetStorageById(req.ID)
 		if err != nil || old.Driver != "WPS" || json.Unmarshal([]byte(old.Addition), &saved) != nil {
-			common.ErrorStrResp(c, "无法读取原 WPS 存储", http.StatusBadRequest)
+			common.ErrorStrResp(c, "cannot read the saved WPS storage", http.StatusBadRequest)
 			return false
 		}
 	}
 	addition := saved
 	if req.Addition != "" && json.Unmarshal([]byte(req.Addition), &addition) != nil {
-		common.ErrorStrResp(c, "WPS 存储参数格式无效", http.StatusBadRequest)
+		common.ErrorStrResp(c, "invalid WPS storage settings", http.StatusBadRequest)
 		return false
 	}
 	// A partial edit or a fresh scan must not widen a subfolder mount.
@@ -235,14 +235,14 @@ func applyWPSLogin(c *gin.Context, req *storageSaveRequest, editing bool) bool {
 	if req.WPSQRSessionID != "" {
 		addition.Cookie = reserveWPSCookie(req.WPSQRSessionID, c.GetString("device_key"))
 		if addition.Cookie == "" {
-			common.ErrorStrResp(c, "WPS 扫码未完成或已过期，请重新扫码", http.StatusConflict)
+			common.ErrorStrResp(c, "WPS QR sign-in is not finished or has expired, scan again", http.StatusConflict)
 			return false
 		}
 	} else if strings.TrimSpace(addition.Cookie) == "" {
 		addition.Cookie = saved.Cookie
 	}
 	if strings.TrimSpace(addition.Cookie) == "" {
-		common.ErrorStrResp(c, "请使用 WPS 扫码登录或填写 Cookie", http.StatusBadRequest)
+		common.ErrorStrResp(c, "sign in with the WPS QR code or enter a Cookie", http.StatusBadRequest)
 		return false
 	}
 	raw, _ := json.Marshal(addition)

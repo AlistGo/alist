@@ -131,11 +131,11 @@ func TestQRTimeoutAndExpiry(t *testing.T) {
 		d := testDriver(func(r *http.Request) (int, string) { return 200, state })
 		d.qrParam = &qrLoginParam{UUID: "scan"}
 		start := time.Now()
-		require.ErrorContains(t, d.initAuth(t.Context()), "已扫码")
+		require.ErrorContains(t, d.initAuth(t.Context()), "Scanned")
 		require.Equal(t, 20*time.Second, time.Since(start))
 		require.Equal(t, "scan", d.qrParam.UUID)
 		state = `{"status":-11001}`
-		require.ErrorContains(t, d.initAuth(t.Context()), "已过期")
+		require.ErrorContains(t, d.initAuth(t.Context()), "QR code expired")
 		require.Nil(t, d.qrParam)
 	})
 }
@@ -190,7 +190,7 @@ func TestRefreshFailures(t *testing.T) {
 	require.ErrorContains(t, d.initAuth(t.Context()), "503")
 	require.Equal(t, "keep", d.RefreshToken)
 	status, body = 200, `{"result":-1,"msg":"expired"}`
-	require.ErrorContains(t, d.initAuth(t.Context()), "重新登录")
+	require.ErrorContains(t, d.initAuth(t.Context()), "sign-in expired")
 	require.Empty(t, d.RefreshToken)
 	require.Empty(t, d.AccessToken)
 	require.Equal(t, errLoginExpired.Error(), d.Status)

@@ -120,13 +120,13 @@ func (y *Cloud189PC) loginByQRCode(ctx context.Context) error {
 		}
 		p.baseLoginParam = base
 		y.qrParam = &p
-		return p.prompt("请使用天翼云盘 App 扫码，确认登录后再次保存存储")
+		return p.prompt("Scan the QR code with the 189 Cloud app, confirm the sign-in, then save the storage again")
 	}
 
 	p := y.qrParam
 	poll, cancel := context.WithTimeout(ctx, qrPollTimeout)
 	defer cancel()
-	message := "等待扫码，请扫码确认后再次保存存储"
+	message := "Waiting for the scan: scan the QR code, confirm, then save the storage again"
 	for {
 		now := time.Now()
 		var state struct {
@@ -156,12 +156,12 @@ func (y *Cloud189PC) loginByQRCode(ctx context.Context) error {
 			y.qrParam = nil
 			return y.exchangeSession(ctx, state.RedirectURL)
 		case -106:
-			message = "等待扫码，请扫码确认后再次保存存储"
+			message = "Waiting for the scan: scan the QR code, confirm, then save the storage again"
 		case -11002:
-			message = "已扫码，请在手机上确认登录后再次保存存储"
+			message = "Scanned: confirm the sign-in on your phone, then save the storage again"
 		case -11001:
 			y.qrParam = nil
-			return errors.New("二维码已过期，请再次保存存储获取新二维码")
+			return errors.New("QR code expired: save the storage again to get a new one")
 		default:
 			y.qrParam = nil
 			return fmt.Errorf("189pc: QR login failed (status %d)", *state.Status)

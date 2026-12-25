@@ -27,14 +27,14 @@ const (
 )
 
 var (
-	ErrQRExpired       = errors.New("小米登录二维码已过期，请重新生成")
-	ErrQRCanceled      = errors.New("小米扫码登录已取消")
-	errInvalidSession  = errors.New("小米云盘登录凭据已失效，请重新登录")
-	errVerification    = errors.New("小米账号需要额外验证，请先在小米官方页面完成验证，再重新授权")
-	errDriveDenied     = errors.New("小米账号已登录，但小米云盘未授权访问文件。请在 i.mi.com 确认可打开云盘并完成安全验证，再重新授权")
-	errLoginRejected   = errors.New("小米账号未接受当前登录凭据（70016），请在存储设置中重新扫码或使用短信登录")
-	errInvalidResponse = errors.New("小米云盘响应格式异常")
-	errTransport       = errors.New("无法连接小米云盘，请稍后重试")
+	ErrQRExpired       = errors.New("Xiaomi sign-in QR code expired, generate a new one")
+	ErrQRCanceled      = errors.New("Xiaomi QR sign-in canceled")
+	errInvalidSession  = errors.New("Xiaomi Cloud sign-in is no longer valid, sign in again")
+	errVerification    = errors.New("the Xiaomi account needs extra verification: complete it on Xiaomi's website, then sign in again")
+	errDriveDenied     = errors.New("signed in to the Xiaomi account, but Xiaomi Cloud denied file access: open the cloud drive on i.mi.com, complete the security check, then sign in again")
+	errLoginRejected   = errors.New("the Xiaomi account rejected the saved credentials (70016): sign in again by QR code or SMS in the storage settings")
+	errInvalidResponse = errors.New("unexpected response from Xiaomi Cloud")
+	errTransport       = errors.New("cannot reach Xiaomi Cloud, try again later")
 )
 
 type Credentials struct {

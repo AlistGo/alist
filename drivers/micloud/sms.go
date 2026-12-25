@@ -55,14 +55,14 @@ type SMSLogin struct {
 var (
 	mainlandNumber = regexp.MustCompile("^1[3-9][0-9]{9}$")
 	smsCode        = regexp.MustCompile("^[0-9]{4,8}$")
-	errSMS         = errors.New("小米短信验证未通过，请核对验证码或改用扫码登录")
+	errSMS         = errors.New("Xiaomi SMS verification failed: check the code or use QR sign-in")
 )
 
 // Send once, only after the user explicitly requests a code. A challenge
 // requires the official Xiaomi account flow and must not trigger a resend.
 func StartSMSLogin(ctx context.Context, phone string) (*SMSLogin, error) {
 	if !mainlandNumber.MatchString(phone) {
-		return nil, errors.New("请输入 11 位中国大陆手机号")
+		return nil, errors.New("enter an 11-digit mainland China mobile number")
 	}
 	s := &SMSLogin{accountFlow: accountFlow{client: newClient()}, phone: phone}
 	params, err := s.beginLogin(ctx)
@@ -80,7 +80,7 @@ func StartSMSLogin(ctx context.Context, phone string) (*SMSLogin, error) {
 		return nil, err
 	}
 	if *resp.Code != 0 {
-		return nil, errors.New("小米未能发送验证码，请稍后重试或改用扫码登录")
+		return nil, errors.New("Xiaomi could not send the code: try again later or use QR sign-in")
 	}
 	s.Cooldown = resp.Data.WT
 	if s.Cooldown <= 0 {
