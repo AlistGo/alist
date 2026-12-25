@@ -28,7 +28,7 @@ func InitConfig() {
 	}
 	configPath := filepath.Join(flags.DataDir, "config.json")
 	log.Infof("reading config file: %s", configPath)
-	if !utils.Exists(configPath) {
+	if !flags.MCPStdio && !utils.Exists(configPath) {
 		log.Infof("config file not exists, creating default config file")
 		_, err := utils.CreateNestedFile(configPath)
 		if err != nil {
@@ -51,14 +51,16 @@ func InitConfig() {
 			log.Fatalf("load config error: %+v", err)
 		}
 		LastLaunchedVersion = conf.Conf.LastLaunchedVersion
-		// update config.json struct
-		confBody, err := utils.Json.MarshalIndent(conf.Conf, "", "  ")
-		if err != nil {
-			log.Fatalf("marshal config error: %+v", err)
-		}
-		err = os.WriteFile(configPath, confBody, 0o777)
-		if err != nil {
-			log.Fatalf("update config struct error: %+v", err)
+		if !flags.MCPStdio {
+			// update config.json struct
+			confBody, err := utils.Json.MarshalIndent(conf.Conf, "", "  ")
+			if err != nil {
+				log.Fatalf("marshal config error: %+v", err)
+			}
+			err = os.WriteFile(configPath, confBody, 0o777)
+			if err != nil {
+				log.Fatalf("update config struct error: %+v", err)
+			}
 		}
 	}
 	if conf.Conf.MaxConcurrency > 0 {
@@ -66,6 +68,12 @@ func InitConfig() {
 	}
 	if !conf.Conf.Force {
 		confFromEnv()
+	}
+	// A connector must not bootstrap a second SQLite database with a new admin.
+	if flags.MCPStdio && !flags.Dev && conf.Conf.Database.Type == "sqlite3" {
+		if info, err := os.Stat(conf.Conf.Database.DBFile); err != nil || !info.Mode().IsRegular() {
+			log.Fatalf("MCP requires an existing SQLite database at %q. Check --data and database.db_file", conf.Conf.Database.DBFile)
+		}
 	}
 	if conf.Conf.TlsInsecureSkipVerify {
 		log.Warn("SECURITY WARNING / 安全警告:")
