@@ -74,6 +74,7 @@ func Init(e *gin.Engine) {
 	api.POST("/auth/login/ldap", handles.LoginLdap)
 	api.POST("/auth/register", handles.Register)
 	auth.GET("/me", handles.CurrentUser)
+	mcpKeys(auth.Group("/me/mcp-keys", middlewares.AuthNotGuest))
 	auth.POST("/me/update", handles.UpdateCurrent)
 	auth.GET("/me/sshkey/list", handles.ListMyPublicKey)
 	auth.POST("/me/sshkey/add", handles.AddMyPublicKey)
@@ -127,6 +128,12 @@ func Init(e *gin.Engine) {
 	})
 }
 
+func mcpKeys(g *gin.RouterGroup) {
+	g.GET("", handles.ListMCPKeys)
+	g.POST("", handles.CreateMCPKey)
+	g.DELETE("/:id", handles.RevokeMCPKey)
+}
+
 func admin(g *gin.RouterGroup) {
 	meta := g.Group("/meta")
 	meta.GET("/list", handles.ListMetas)
@@ -136,6 +143,7 @@ func admin(g *gin.RouterGroup) {
 	meta.POST("/delete", handles.DeleteMeta)
 
 	user := g.Group("/user")
+	mcpKeys(user.Group("/:uid/mcp-keys"))
 	user.GET("/list", handles.ListUsers)
 	user.GET("/get", handles.GetUser)
 	user.POST("/create", handles.CreateUser)
