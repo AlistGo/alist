@@ -36,6 +36,7 @@ func TestUCDeviceIDPersistsAcrossInit(t *testing.T) {
 	defer srv.Close()
 	d := newTestDriver(srv.URL)
 	d.config.Name = "UC"
+	d.Cookie = "__puus=uc"
 	d.AdditionVersion = 3
 	if err := d.Init(context.Background()); err != nil {
 		t.Fatal(err)
@@ -63,6 +64,7 @@ func TestUCDeviceIDPersistsAcrossInit(t *testing.T) {
 	}
 	other := newTestDriver(srv.URL)
 	other.config.Name = "UC"
+	other.Cookie = "__puus=uc"
 	other.AdditionVersion = 3
 	if err := other.Init(context.Background()); err != nil {
 		t.Fatal(err)

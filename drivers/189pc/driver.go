@@ -23,12 +23,13 @@ type Cloud189PC struct {
 	model.Storage
 	Addition
 
+	// identity and tokens are the credentials of the last initAuth, to drop
+	// the tokens of a previous account when the username or password changes
 	identity string
+	tokens   string
 
 	client *resty.Client
 
-	loginParam    *LoginParam
-	qrParam       *qrLoginParam
 	authMu        sync.Mutex
 	tokenInfo     atomic.Pointer[AppSessionResp]
 	stopKeepAlive func()
@@ -40,6 +41,14 @@ type Cloud189PC struct {
 
 	storageConfig driver.Config
 	ref           *Cloud189PC
+}
+
+// newClient is a variable so tests can route sign-in requests to a mock.
+var newClient = func() *resty.Client {
+	return base.NewRestyClient().SetHeaders(map[string]string{
+		"Accept":  "application/json;charset=UTF-8",
+		"Referer": WEB_URL,
+	})
 }
 
 func (y *Cloud189PC) Config() driver.Config {
@@ -81,12 +90,8 @@ func (y *Cloud189PC) Init(ctx context.Context) (err error) {
 	}
 
 	if y.ref == nil {
-		// 初始化请求客户端
 		if y.client == nil {
-			y.client = base.NewRestyClient().SetHeaders(map[string]string{
-				"Accept":  "application/json;charset=UTF-8",
-				"Referer": WEB_URL,
-			})
+			y.client = newClient()
 		}
 
 		if err = y.initAuth(ctx); err != nil {

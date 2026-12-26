@@ -6,7 +6,7 @@ import (
 )
 
 type Addition struct {
-	Cookie string `json:"cookie" required:"false" help:"Leave blank and save to show a Quark sign-in QR code; the Cookie is saved automatically after you confirm the scan. The UC driver still needs a Cookie."`
+	Cookie string `json:"cookie" required:"false" help:"Quark: sign in with the QR code on this page to fill it in, or paste the Cookie of a signed-in pan.quark.cn browser session. UC: paste the Cookie of a signed-in drive.uc.cn browser session."`
 	driver.RootID
 	OrderBy               string `json:"order_by" type:"select" options:"none,file_type,file_name,updated_at" default:"none"`
 	OrderDirection        string `json:"order_direction" type:"select" options:"asc,desc" default:"asc"`

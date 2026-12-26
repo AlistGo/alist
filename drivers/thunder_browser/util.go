@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	API_URL        = "https://x-api-pan.xunlei.com/drive/v1"
-	FILE_API_URL   = API_URL + "/files"
-	XLUSER_API_URL = "https://xluser-ssl.xunlei.com/v1"
+	API_URL      = "https://x-api-pan.xunlei.com/drive/v1"
+	FILE_API_URL = API_URL + "/files"
 )
+
+// XLUSER_API_URL is a variable so tests can point it at a fake server.
+var XLUSER_API_URL = "https://xluser-ssl.xunlei.com/v1"
 
 var Algorithms = []string{
 	"uWRwO7gPfdPB/0NfPtfQO+71",
@@ -168,7 +170,7 @@ func (c *Common) refreshCaptchaToken(action string, metas map[string]string) err
 	}
 
 	if resp.Url != "" {
-		return fmt.Errorf(`need verify: <a target="_blank" href="%s">Click Here</a>`, resp.Url)
+		return &captchaRequiredError{URL: resp.Url, CaptchaToken: resp.CaptchaToken}
 	}
 
 	if resp.CaptchaToken == "" {

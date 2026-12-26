@@ -70,6 +70,9 @@ func TestLoginFailuresDoNotExposeAccessToken(t *testing.T) {
 			if mode == "transport" && !errors.Is(err, context.Canceled) {
 				t.Fatal("redacted transport failure lost its cancellation cause")
 			}
+			if mode == "provider" && !strings.Contains(err.Error(), "sign in again on the storage page") {
+				t.Fatalf("a rejected access token does not say how to sign in again: %v", err)
+			}
 		})
 	}
 }

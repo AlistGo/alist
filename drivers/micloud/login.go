@@ -27,19 +27,19 @@ const (
 )
 
 var (
-	ErrQRExpired       = errors.New("Xiaomi sign-in QR code expired, generate a new one")
-	ErrQRCanceled      = errors.New("Xiaomi QR sign-in canceled")
-	errInvalidSession  = errors.New("Xiaomi Cloud sign-in is no longer valid, sign in again")
+	ErrQRExpired       = errors.New("the Xiaomi QR code expired, start the sign-in again")
+	ErrQRCanceled      = errors.New("the sign-in was canceled on the phone, start the sign-in again")
+	errInvalidSession  = errors.New("the Xiaomi Cloud sign-in is no longer valid: edit the storage and sign in again")
 	errVerification    = errors.New("the Xiaomi account needs extra verification: complete it on Xiaomi's website, then sign in again")
 	errDriveDenied     = errors.New("signed in to the Xiaomi account, but Xiaomi Cloud denied file access: open the cloud drive on i.mi.com, complete the security check, then sign in again")
-	errLoginRejected   = errors.New("the Xiaomi account rejected the saved credentials (70016): sign in again by QR code or SMS in the storage settings")
+	errLoginRejected   = errors.New("the Xiaomi account rejected the saved credentials (70016): edit the storage and sign in again with a QR code or SMS")
 	errInvalidResponse = errors.New("unexpected response from Xiaomi Cloud")
 	errTransport       = errors.New("cannot reach Xiaomi Cloud, try again later")
 )
 
 type Credentials struct {
-	UserID            string `json:"user_id" help:"Sign in with a QR code or SMS, or enter the Xiaomi account ID and pass token."`
-	PassToken         string `json:"pass_token" type:"text" help:"Private long-lived Xiaomi login token. Leave blank when using QR or SMS sign-in."`
+	UserID            string `json:"user_id" help:"Filled in when you sign in with a QR code or SMS on this page. You can also enter the Xiaomi account ID and pass token yourself."`
+	PassToken         string `json:"pass_token" type:"text" help:"Private long-lived Xiaomi sign-in token, filled in by the QR code or SMS sign-in. Leave it blank when you sign in on this page."`
 	ServiceToken      string `json:"service_token" ignore:"true"`
 	ServiceSLH        string `json:"service_slh,omitempty" ignore:"true"`
 	ServicePH         string `json:"service_ph,omitempty" ignore:"true"`
@@ -125,6 +125,7 @@ type authResult struct {
 	CaptchaURL                      string
 	NotificationURL                 string
 	Sign                            string `json:"_sign"`
+	Desc                            string `json:"desc"`
 	QS, Callback, ServiceParam, SID string
 	Data                            struct {
 		Status, VCodeLen, WT int
@@ -145,8 +146,7 @@ func (a *accountFlow) request(ctx context.Context, endpoint string, form url.Val
 		return result, errInvalidResponse
 	}
 	if req.URL.Host != "i.mi.com" {
-		req.AddCookie(&http.Cookie{Name: "deviceId", Value: a.credentials.DeviceID})
-		req.AddCookie(&http.Cookie{Name: "pass_ua", Value: "web"})
+		a.deviceCookies(req)
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		req.Header.Set("Origin", accountURL)
 		req.Header.Set("Referer", accountURL+"/")
@@ -187,6 +187,32 @@ func (a *accountFlow) request(ctx context.Context, endpoint string, form url.Val
 		}
 	}
 	return result, nil
+}
+
+// deviceCookies sends the device cookies. With a cookie jar (the SMS
+// sign-in keeps Xiaomi's cookies like a browser), they go in the jar once,
+// so a value Xiaomi sets later replaces them instead of being sent twice.
+func (a *accountFlow) deviceCookies(req *http.Request) {
+	cookies := []*http.Cookie{{Name: "deviceId", Value: a.credentials.DeviceID}, {Name: "pass_ua", Value: "web"}}
+	if a.client.Jar == nil {
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		return
+	}
+	have := map[string]bool{}
+	for _, c := range a.client.Jar.Cookies(req.URL) {
+		have[c.Name] = true
+	}
+	var add []*http.Cookie
+	for _, c := range cookies {
+		if !have[c.Name] {
+			add = append(add, c)
+		}
+	}
+	if len(add) > 0 {
+		a.client.Jar.SetCookies(req.URL, add)
+	}
 }
 
 // Challenge URLs can contain signed callbacks. Never include one in a

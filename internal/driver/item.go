@@ -21,6 +21,8 @@ type Info struct {
 	Common     []Item `json:"common"`
 	Additional []Item `json:"additional"`
 	Config     Config `json:"config"`
+	// Login lists the interactive sign-in methods (see Login).
+	Login []LoginMethod `json:"login,omitempty"`
 }
 
 type IRootPath interface {
