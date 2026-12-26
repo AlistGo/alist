@@ -67,54 +67,25 @@ func SizeStrToInt64(size string) int64 {
 	return 0
 }
 
+var htmlCommentReg = regexp.MustCompile(`<!--.*?-->`)
+
 // 移除注释
 func RemoveNotes(html string) string {
-	return regexp.MustCompile(`<!--.*?-->|[^:]//.*|/\*.*?\*/`).ReplaceAllStringFunc(html, func(b string) string {
-		if b[1:3] == "//" {
-			return b[:1]
-		}
-		return "\n"
-	})
+	return RemoveJSComment(htmlCommentReg.ReplaceAllString(html, "\n"))
 }
 
-// 清理JS注释
+// 整段匹配带引号的字符串，避免将下载地址中的 https:// 识别为行注释。
+var jsStringOrCommentReg = regexp.MustCompile(
+	`'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|` +
+		`\x60(?:\\.|[^\x60\\])*\x60|//[^\r\n]*|(?s:/\*.*?\*/)`)
+
 func RemoveJSComment(data string) string {
-	var result strings.Builder
-	inComment := false
-	inSingleLineComment := false
-
-	for i := 0; i < len(data); i++ {
-		v := data[i]
-
-		if inSingleLineComment && (v == '\n' || v == '\r') {
-			inSingleLineComment = false
-			result.WriteByte(v)
-			continue
+	return jsStringOrCommentReg.ReplaceAllStringFunc(data, func(token string) string {
+		if token[0] == '/' {
+			return ""
 		}
-		if inComment && v == '*' && i+1 < len(data) && data[i+1] == '/' {
-			inComment = false
-			i++
-			continue
-		}
-		if v == '/' && i+1 < len(data) {
-			nextChar := data[i+1]
-			if nextChar == '*' {
-				inComment = true
-				i++
-				continue
-			} else if nextChar == '/' {
-				inSingleLineComment = true
-				i++
-				continue
-			}
-		}
-		if inComment || inSingleLineComment {
-			continue
-		}
-		result.WriteByte(v)
-	}
-
-	return result.String()
+		return token
+	})
 }
 
 var findAcwScV2Reg = regexp.MustCompile(`arg1='([0-9A-Z]+)'`)

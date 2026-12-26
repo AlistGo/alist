@@ -2,6 +2,15 @@ package lanzou
 
 import "testing"
 
+func TestRemoveNotesKeepsQuotedURLs(t *testing.T) {
+	const script = `var url = 'https://api.example/ajaxfiles.php?file=123'; var sign = "a\"//b/*c*/";`
+	const page = "<!-- hidden -->" + script + "// ignored\r\n/* ignored\n// ignored */" + "fetch(`https://api.example/file`)"
+	const want = "\n" + script + "\r\nfetch(`https://api.example/file`)"
+	if got := RemoveNotes(page); got != want {
+		t.Fatalf("RemoveNotes() = %q, want %q", got, want)
+	}
+}
+
 func TestFindJSVarFunc(t *testing.T) {
 	tests := []struct {
 		name string
