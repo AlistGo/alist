@@ -19,12 +19,13 @@ type Addition struct {
 }
 
 var config = driver.Config{
-	Name:        "360AIYunPan",
-	LocalSort:   false,
-	CheckStatus: true,
-	NoUpload:    false,
-	DefaultRoot: "/",
-	Alert:       "info|api_key mode supports list/link/upload/mkdir/rename/move/delete; cookie mode supports list/link/mkdir/rename/move/delete only, and forces web proxy because direct download URLs require web headers.",
+	RelocationPreviewOnly: true,
+	Name:                  "360AIYunPan",
+	LocalSort:             false,
+	CheckStatus:           true,
+	NoUpload:              false,
+	DefaultRoot:           "/",
+	Alert:                 "info|api_key mode supports list/link/upload/mkdir/rename/move/delete; cookie mode supports list/link/mkdir/rename/move/delete only, and forces web proxy because direct download URLs require web headers.",
 }
 
 func init() {
