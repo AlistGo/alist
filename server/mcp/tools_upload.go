@@ -30,7 +30,7 @@ func registerUploadTools(s *mcpserver.MCPServer) {
 		mcp.WithDescription("Upload a file to AList. Supply content_base64 for HTTP clients or local_path for local STDIO."),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Destination path in alist including filename")),
 		mcp.WithString("content_base64", mcp.Description("Base64-encoded file content")),
-		mcp.WithString("local_path", mcp.Description("Absolute local file path (STDIO or privileged admin only)")),
+		mcp.WithString("local_path", mcp.Description("Absolute local file path (STDIO only)")),
 	), toolHandlerWithAuth(handleFsUpload))
 }
 
@@ -53,6 +53,9 @@ func handleFsUpload(ctx context.Context, user *model.User, req mcp.CallToolReque
 		return toolError(err.Error())
 	}
 	if encoded, ok := req.GetArguments()["content_base64"].(string); ok {
+		if len(encoded) > base64.StdEncoding.EncodedLen(6<<20) {
+			return toolError("content_base64 exceeds 6 MiB decoded limit")
+		}
 		content, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
 			return toolError("invalid content_base64")
@@ -60,7 +63,7 @@ func handleFsUpload(ctx context.Context, user *model.User, req mcp.CallToolReque
 		return uploadReader(ctx, user, reqPath, bytes.NewReader(content), int64(len(content)))
 	}
 	// A remote caller's local_path would open a file on the AList host.
-	if ctx.Value(stdioKey) != true && ctx.Value(adminBypassKey) != true {
+	if ctx.Value(stdioKey) != true {
 		return toolError("content_base64 is required for remote uploads")
 	}
 	localPath, err := req.RequireString("local_path")

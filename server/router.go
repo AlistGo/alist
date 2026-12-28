@@ -9,6 +9,7 @@ import (
 	"github.com/alist-org/alist/v3/pkg/utils"
 	"github.com/alist-org/alist/v3/server/common"
 	"github.com/alist-org/alist/v3/server/handles"
+	"github.com/alist-org/alist/v3/server/mcp"
 	"github.com/alist-org/alist/v3/server/middlewares"
 	"github.com/alist-org/alist/v3/server/static"
 	"github.com/gin-contrib/cors"
@@ -40,6 +41,13 @@ func Init(e *gin.Engine) {
 	}
 	WebDav(g.Group("/dav"))
 	S3(g.Group("/s3"))
+	if conf.Conf.MCP.Enable && conf.Conf.MCP.SiteEndpoint {
+		mcp.RegisterOAuth(g)
+		handler := gin.WrapH(mcp.NewSiteHandler())
+		g.GET("/mcp", handler)
+		g.POST("/mcp", handler)
+		g.DELETE("/mcp", handler)
+	}
 
 	downloadLimiter := middlewares.DownloadRateLimiter(stream.ClientDownloadLimit)
 	signCheck := middlewares.Down(sign.Verify)
@@ -74,7 +82,7 @@ func Init(e *gin.Engine) {
 	api.POST("/auth/login/ldap", handles.LoginLdap)
 	api.POST("/auth/register", handles.Register)
 	auth.GET("/me", handles.CurrentUser)
-	mcpKeys(auth.Group("/me/mcp-keys", middlewares.AuthNotGuest))
+	mcpKeys(auth.Group("/me/mcp-keys", middlewares.AuthNotGuest), true)
 	auth.POST("/me/update", handles.UpdateCurrent)
 	auth.GET("/me/sshkey/list", handles.ListMyPublicKey)
 	auth.POST("/me/sshkey/add", handles.AddMyPublicKey)
@@ -128,13 +136,38 @@ func Init(e *gin.Engine) {
 	})
 }
 
-func mcpKeys(g *gin.RouterGroup) {
+func mcpKeys(g *gin.RouterGroup, personal bool) {
+	g.GET("/capabilities", handles.MCPCapabilities)
+	g.GET("/directories", handles.MCPDirectories)
+	g.POST("/scoped", handles.CreateScopedMCPKey)
+	g.PUT("/:id", handles.EditMCPKey)
+	g.PUT("/:id/state", handles.SetMCPKeyState)
+	if personal {
+		g.POST("/:id/rotate", handles.RotateMCPKey)
+		g.GET("/notifications", handles.MCPNotifications)
+		g.POST("/consent", handles.MCPConsent)
+		g.GET("/tasks", handles.MCPPlans)
+		g.GET("/:id/plans", handles.MCPPlans)
+		g.GET("/:id/plans/:task/verify", handles.MCPPlans)
+		g.GET("/activity", handles.MCPActivity)
+		g.POST("/:id/plans/:task/approve", handles.MCPPlans)
+		g.POST("/:id/plans/:task/reject", handles.MCPPlans)
+	}
 	g.GET("", handles.ListMCPKeys)
 	g.POST("", handles.CreateMCPKey)
 	g.DELETE("/:id", handles.RevokeMCPKey)
 }
 
 func admin(g *gin.RouterGroup) {
+	g.GET("/mcp-stats", handles.MCPStats)
+	g.GET("/mcp-audit", handles.MCPAudit)
+	g.GET("/mcp-access", handles.MCPAccessRules)
+	g.PUT("/mcp-access", handles.MCPAccessRules)
+	g.GET("/mcp-keys", handles.ListAdminMCPKeys)
+	g.PUT("/mcp-keys/alert-rules", handles.SaveMCPAlertRules)
+	g.PUT("/mcp-keys/alert-review", handles.ReviewMCPAlerts)
+	g.POST("/mcp-keys/revoke", handles.RevokeSelectedMCPKeys)
+
 	meta := g.Group("/meta")
 	meta.GET("/list", handles.ListMetas)
 	meta.GET("/get", handles.GetMeta)
@@ -143,7 +176,7 @@ func admin(g *gin.RouterGroup) {
 	meta.POST("/delete", handles.DeleteMeta)
 
 	user := g.Group("/user")
-	mcpKeys(user.Group("/:uid/mcp-keys"))
+	mcpKeys(user.Group("/:uid/mcp-keys"), false)
 	user.GET("/list", handles.ListUsers)
 	user.GET("/get", handles.GetUser)
 	user.POST("/create", handles.CreateUser)
