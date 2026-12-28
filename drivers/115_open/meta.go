@@ -17,17 +17,18 @@ type Addition struct {
 }
 
 var config = driver.Config{
-	Name:              "115 Open",
-	LocalSort:         false,
-	OnlyLocal:         false,
-	OnlyProxy:         false,
-	NoCache:           false,
-	NoUpload:          false,
-	NeedMs:            false,
-	DefaultRoot:       "0",
-	CheckStatus:       false,
-	Alert:             "",
-	NoOverwriteUpload: false,
+	RelocationPreviewOnly: true,
+	Name:                  "115 Open",
+	LocalSort:             false,
+	OnlyLocal:             false,
+	OnlyProxy:             false,
+	NoCache:               false,
+	NoUpload:              false,
+	NeedMs:                false,
+	DefaultRoot:           "0",
+	CheckStatus:           false,
+	Alert:                 "",
+	NoOverwriteUpload:     false,
 }
 
 func init() {
