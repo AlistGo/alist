@@ -47,7 +47,13 @@ func Init(mode string) error {
 	return err
 }
 
+// Scoped searches must never fall back to a recursive live walk.
+func HasIndex() bool { return instance != nil && instance.Config().Name != "no_index" }
+
 func Search(ctx context.Context, req model.SearchReq) ([]model.SearchNode, int64, error) {
+	if instance == nil {
+		return nil, 0, errs.SearchNotAvailable
+	}
 	return instance.Search(ctx, req)
 }
 
