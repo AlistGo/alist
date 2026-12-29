@@ -46,7 +46,9 @@ func Search(c *gin.Context) {
 	var (
 		filteredNodes []model.SearchNode
 	)
-	for len(filteredNodes) < req.PerPage {
+	page := req.Page
+	req.Page = 1
+	for {
 		nodes, _, err := search.Search(c, req.SearchReq)
 		if err != nil {
 			common.ErrorResp(c, err, 500)
@@ -67,15 +69,24 @@ func Search(c *gin.Context) {
 				continue
 			}
 			filteredNodes = append(filteredNodes, node)
-			if len(filteredNodes) >= req.PerPage {
-				break
-			}
+		}
+		if len(nodes) < req.PerPage {
+			break
 		}
 		req.Page++
 	}
+	total := int64(len(filteredNodes))
+	start := (page - 1) * req.PerPage
+	if start > len(filteredNodes) {
+		start = len(filteredNodes)
+	}
+	end := start + req.PerPage
+	if end > len(filteredNodes) {
+		end = len(filteredNodes)
+	}
 	common.SuccessResp(c, common.PageResp{
-		Content: utils.MustSliceConvert(filteredNodes, nodeToSearchResp),
-		Total:   int64(len(filteredNodes)),
+		Content: utils.MustSliceConvert(filteredNodes[start:end], nodeToSearchResp),
+		Total:   total,
 	})
 }
 
