@@ -92,7 +92,12 @@ func GetAllUsers() ([]model.User, error) {
 }
 
 func DeleteUserById(id uint) error {
-	return errors.WithStack(db.Delete(&model.User{}, id).Error)
+	return errors.WithStack(db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", id).Delete(&model.MCPKey{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.User{}, id).Error
+	}))
 }
 
 func UpdateAuthn(userID uint, authn string) error {
