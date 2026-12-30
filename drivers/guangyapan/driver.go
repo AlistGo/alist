@@ -19,15 +19,21 @@ import (
 	"github.com/alist-org/alist/v3/internal/op"
 	"github.com/aliyun/aliyun-oss-go-sdk/oss"
 	"github.com/go-resty/resty/v2"
-	log "github.com/sirupsen/logrus"
 	"golang.org/x/time/rate"
 )
 
-const (
+const defaultClient = "aMe-8VSlkrbQXpUR"
+
+// Base URLs and the storage save hook are variables so tests can replace them.
+var (
 	accountBaseURL = "https://account.guangyapan.com"
 	apiBaseURL     = "https://api.guangyapan.com"
-	defaultClient  = "aMe-8VSlkrbQXpUR"
+	saveStorage    = op.MustSaveDriverStorage
 )
+
+// errNotSignedIn is returned when there is no usable token: signing in by SMS
+// happens on the storage page (driver.Login), never in Init.
+var errNotSignedIn = errors.New("GuangYa Pan is not signed in: edit this storage and sign in with SMS on the storage page")
 
 type GuangYaPan struct {
 	model.Storage
@@ -38,6 +44,9 @@ type GuangYaPan struct {
 
 	resolvedRootFolderID string
 	rootFolderResolved   bool
+
+	// captchaToken is the X-Captcha-Token of an SMS sign-in (login_flow.go).
+	captchaToken string
 
 	// apiRateLimit throttles requests per API endpoint so that batch operations
 	// (e.g. copying many files cross-storage) don't flood the upstream API.
@@ -56,14 +65,7 @@ func (d *GuangYaPan) GetAddition() driver.Additional {
 }
 
 func (d *GuangYaPan) Init(ctx context.Context) error {
-	d.ClientID = strings.TrimSpace(d.ClientID)
-	if d.ClientID == "" {
-		d.ClientID = defaultClient
-	}
-	d.DeviceID = normalizeDeviceID(d.DeviceID)
-	if d.DeviceID == "" {
-		d.DeviceID = randomDeviceID()
-	}
+	d.normalizeSettings()
 	if d.PageSize <= 0 {
 		d.PageSize = 100
 	}
@@ -77,14 +79,52 @@ func (d *GuangYaPan) Init(ctx context.Context) error {
 	d.RootPath = strings.TrimSpace(d.RootPath)
 	d.AccessToken = strings.TrimSpace(d.AccessToken)
 	d.RefreshToken = strings.TrimSpace(d.RefreshToken)
-	d.PhoneNumber = strings.TrimSpace(d.PhoneNumber)
-	d.VerifyCode = strings.TrimSpace(d.VerifyCode)
-	d.CaptchaToken = strings.TrimSpace(d.CaptchaToken)
-	d.VerificationID = strings.TrimSpace(d.VerificationID)
 	d.resolvedRootFolderID = ""
 	d.rootFolderResolved = false
 
-	d.accountClient = base.NewRestyClient().
+	d.accountClient = d.newAccountClient()
+	d.apiClient = base.NewRestyClient().
+		SetBaseURL(apiBaseURL).
+		SetHeader("Accept", "application/json, text/plain, */*").
+		SetHeader("Content-Type", "application/json").
+		SetHeader("Did", d.DeviceID).
+		SetHeader("Dt", "4")
+
+	// access_token, then refresh_token. Signing in again (SMS) is done on
+	// the storage page, never here.
+	if d.AccessToken != "" {
+		if err := d.validateToken(ctx); err == nil {
+			return d.prepareRootFolder(ctx)
+		}
+		d.AccessToken = ""
+	}
+	if d.RefreshToken == "" {
+		return errNotSignedIn
+	}
+	err := d.refreshToken(ctx)
+	if err == nil {
+		err = d.validateToken(ctx)
+	}
+	if err != nil {
+		return fmt.Errorf("the GuangYa Pan sign-in has expired (%v): edit this storage and sign in again with SMS on the storage page", err)
+	}
+	return d.prepareRootFolder(ctx)
+}
+
+// normalizeSettings fills in the client and device IDs.
+func (d *GuangYaPan) normalizeSettings() {
+	d.ClientID = strings.TrimSpace(d.ClientID)
+	if d.ClientID == "" {
+		d.ClientID = defaultClient
+	}
+	d.DeviceID = normalizeDeviceID(d.DeviceID)
+	if d.DeviceID == "" {
+		d.DeviceID = randomDeviceID()
+	}
+}
+
+func (d *GuangYaPan) newAccountClient() *resty.Client {
+	return base.NewRestyClient().
 		SetBaseURL(accountBaseURL).
 		SetHeader("Accept", "application/json, text/plain, */*").
 		SetHeader("Content-Type", "application/json").
@@ -100,56 +140,6 @@ func (d *GuangYaPan) Init(ctx context.Context) error {
 		SetHeader("X-Client-Id", d.ClientID).
 		SetHeader("X-Client-Version", "0.0.1").
 		SetHeader("X-Device-Id", d.DeviceID)
-	if d.CaptchaToken != "" {
-		d.accountClient.SetHeader("X-Captcha-Token", d.CaptchaToken)
-	}
-
-	d.apiClient = base.NewRestyClient().
-		SetBaseURL(apiBaseURL).
-		SetHeader("Accept", "application/json, text/plain, */*").
-		SetHeader("Content-Type", "application/json").
-		SetHeader("Did", d.DeviceID).
-		SetHeader("Dt", "4")
-
-	// Priority: access_token -> refresh_token -> sms login.
-	if d.AccessToken != "" {
-		if err := d.validateToken(ctx); err == nil {
-			return d.prepareRootFolder(ctx)
-		}
-		d.AccessToken = ""
-	}
-	if d.RefreshToken != "" {
-		if err := d.refreshToken(ctx); err == nil {
-			if err2 := d.validateToken(ctx); err2 == nil {
-				return d.prepareRootFolder(ctx)
-			}
-		}
-	}
-	// Two-stage SMS flow:
-	// 1) phone only + send_code=true: send code and cache verification_id (do not fail init).
-	// 2) phone + verify_code: complete login and save tokens.
-	if d.PhoneNumber != "" {
-		if d.canSMSLogin() {
-			if err := d.loginBySMSCode(ctx); err != nil {
-				return err
-			}
-			if err := d.validateToken(ctx); err != nil {
-				return err
-			}
-			return d.prepareRootFolder(ctx)
-		}
-		if d.SendCode {
-			d.setTempStatus("SMS sending in progress...")
-			if err := d.prepareSMSCode(ctx); err != nil {
-				d.setTempStatus(fmt.Sprintf("SMS send failed: %v. Please check captcha/meta and set send_code=true to retry.", err))
-				log.Warnf("guangyapan: prepare sms code failed: %v", err)
-			} else {
-				d.setTempStatus("SMS sent successfully. Please fill verify_code and save to complete login.")
-			}
-		}
-		return nil
-	}
-	return errors.New("login failed: provide a valid access_token, or refresh_token, or phone_number + verify_code + captcha_token")
 }
 
 func (d *GuangYaPan) Drop(ctx context.Context) error {
@@ -548,13 +538,7 @@ func (d *GuangYaPan) ensureAccessToken(ctx context.Context) error {
 		return nil
 	}
 	if strings.TrimSpace(d.RefreshToken) == "" {
-		if d.canSMSLogin() {
-			return d.loginBySMSCode(ctx)
-		}
-		if d.PhoneNumber != "" {
-			return errors.New("not logged in yet: please fill verify_code and save storage to finish SMS login")
-		}
-		return errors.New("access token is empty")
+		return errNotSignedIn
 	}
 	return d.refreshToken(ctx)
 }
@@ -592,6 +576,7 @@ func (d *GuangYaPan) refreshToken(ctx context.Context) error {
 			"refresh_token": d.RefreshToken,
 		}).
 		SetResult(&out).
+		SetError(&out).
 		Post("/v1/auth/token")
 	if err != nil {
 		return err
@@ -614,144 +599,7 @@ func (d *GuangYaPan) refreshToken(ctx context.Context) error {
 	if strings.TrimSpace(out.RefreshToken) != "" {
 		d.RefreshToken = strings.TrimSpace(out.RefreshToken)
 	}
-	op.MustSaveDriverStorage(d)
-	return nil
-}
-
-func (d *GuangYaPan) canSMSLogin() bool {
-	return d.PhoneNumber != "" && d.VerifyCode != ""
-}
-
-func (d *GuangYaPan) loginBySMSCode(ctx context.Context) error {
-	verificationID := strings.TrimSpace(d.VerificationID)
-	if verificationID == "" {
-		var err error
-		verificationID, err = d.requestVerificationID(ctx)
-		if err != nil {
-			return err
-		}
-	}
-
-	var step2 verifyResp
-	resp, err := d.accountClient.R().
-		SetContext(ctx).
-		SetBody(map[string]any{
-			"verification_id":   verificationID,
-			"verification_code": d.VerifyCode,
-			"client_id":         d.ClientID,
-		}).
-		SetResult(&step2).
-		Post("/v1/auth/verification/verify")
-	if err != nil {
-		return err
-	}
-	if resp.IsError() || step2.Error != "" || strings.TrimSpace(step2.VerificationToken) == "" {
-		return fmt.Errorf("verify code failed: %s", d.accountErr(step2.ErrorDesc, step2.Error, resp))
-	}
-
-	var out tokenResp
-	resp, err = d.accountClient.R().
-		SetContext(ctx).
-		SetBody(map[string]any{
-			"verification_code":  d.VerifyCode,
-			"verification_token": step2.VerificationToken,
-			"username":           normalizePhoneE164(d.PhoneNumber),
-			"client_id":          d.ClientID,
-		}).
-		SetResult(&out).
-		Post("/v1/auth/signin")
-	if err != nil {
-		return err
-	}
-	if resp.IsError() || out.Error != "" || strings.TrimSpace(out.AccessToken) == "" {
-		return fmt.Errorf("signin failed: %s", d.accountErr(out.ErrorDesc, out.Error, resp))
-	}
-
-	d.AccessToken = strings.TrimSpace(out.AccessToken)
-	d.RefreshToken = strings.TrimSpace(out.RefreshToken)
-	d.VerificationID = ""
-	// One-time SMS code should not be reused after successful login.
-	d.VerifyCode = ""
-	op.MustSaveDriverStorage(d)
-	return nil
-}
-
-func (d *GuangYaPan) prepareSMSCode(ctx context.Context) error {
-	// Explicit send action should always refresh verification_id.
-	d.VerificationID = ""
-	if err := d.ensureCaptchaToken(ctx, false); err != nil {
-		return err
-	}
-	verificationID, err := d.requestVerificationID(ctx)
-	if err != nil {
-		return err
-	}
-	d.VerificationID = verificationID
-	d.SendCode = false
-	op.MustSaveDriverStorage(d)
-	return nil
-}
-
-func (d *GuangYaPan) requestVerificationID(ctx context.Context) (string, error) {
-	if d.CaptchaToken != "" {
-		d.accountClient.SetHeader("X-Captcha-Token", d.CaptchaToken)
-	}
-
-	var step1 verificationResp
-	resp, err := d.accountClient.R().
-		SetContext(ctx).
-		SetBody(map[string]any{
-			"phone_number": normalizePhoneE164(d.PhoneNumber),
-			"target":       "ANY",
-			"client_id":    d.ClientID,
-		}).
-		SetResult(&step1).
-		Post("/v1/auth/verification")
-	if err != nil {
-		return "", err
-	}
-	if resp.IsError() || step1.Error != "" || strings.TrimSpace(step1.VerificationID) == "" {
-		// If captcha token is expired/invalid, refresh it once and retry.
-		if strings.Contains(step1.Error, "captcha_invalid") || strings.Contains(step1.ErrorDesc, "captcha_token expired") {
-			if err := d.ensureCaptchaToken(ctx, true); err == nil {
-				return d.requestVerificationID(ctx)
-			}
-		}
-		return "", fmt.Errorf("request verification failed: %s", d.accountErr(step1.ErrorDesc, step1.Error, resp))
-	}
-	return strings.TrimSpace(step1.VerificationID), nil
-}
-
-func (d *GuangYaPan) ensureCaptchaToken(ctx context.Context, force bool) error {
-	if !force && d.CaptchaToken != "" {
-		d.accountClient.SetHeader("X-Captcha-Token", d.CaptchaToken)
-		return nil
-	}
-
-	var out captchaInitResp
-	resp, err := d.accountClient.R().
-		SetContext(ctx).
-		SetBody(map[string]any{
-			"client_id": d.ClientID,
-			"action":    "POST:/v1/auth/verification",
-			"device_id": d.DeviceID,
-			"meta": map[string]any{
-				"username":           normalizePhoneE164(d.PhoneNumber),
-				"phone_number":       normalizePhoneE164(d.PhoneNumber),
-				"VERIFICATION_PHONE": normalizePhoneE164(d.PhoneNumber),
-			},
-		}).
-		SetResult(&out).
-		Post("/v1/shield/captcha/init")
-	if err != nil {
-		return err
-	}
-	if resp.IsError() || out.Error != "" || strings.TrimSpace(out.CaptchaToken) == "" {
-		return fmt.Errorf("init captcha token failed: %s", d.accountErr(out.ErrorDesc, out.Error, resp))
-	}
-	d.CaptchaToken = strings.TrimSpace(out.CaptchaToken)
-	d.accountClient.SetHeader("X-Captcha-Token", d.CaptchaToken)
-	op.MustSaveDriverStorage(d)
+	saveStorage(d)
 	return nil
 }
 
@@ -794,14 +642,6 @@ func normalizePhoneE164(phone string) string {
 		return "+86 " + digits
 	}
 	return p
-}
-
-func (d *GuangYaPan) setTempStatus(status string) {
-	// initStorage sets status to WORK after Init returns, so we update it shortly after.
-	time.AfterFunc(200*time.Millisecond, func() {
-		d.GetStorage().SetStatus(status)
-		op.MustSaveDriverStorage(d)
-	})
 }
 
 func (d *GuangYaPan) accountErr(desc, short string, resp *resty.Response) string {

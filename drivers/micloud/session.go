@@ -106,7 +106,7 @@ func (d *MiCloud) Init(ctx context.Context) error {
 	a.UserID = strings.TrimSpace(a.UserID)
 	a.PassToken = strings.TrimSpace(a.PassToken)
 	if a.UserID == "" || a.PassToken == "" {
-		return errors.New("MiCloud: scan the QR code, sign in with SMS, or enter user_id and pass_token")
+		return errNotSignedIn
 	}
 	if a.RootFolderID == "" {
 		a.RootFolderID = "0"

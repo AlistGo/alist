@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/alist-org/alist/v3/drivers/micloud"
 	"github.com/alist-org/alist/v3/internal/db"
@@ -41,10 +40,6 @@ type cloudForm struct {
 
 func applyCloudLogin(c *gin.Context, req *storageSaveRequest, editing bool) bool {
 	if req.Driver != "MiCloud" {
-		if req.CloudLoginID != "" {
-			common.ErrorStrResp(c, "this sign-in session cannot be used with this driver", http.StatusBadRequest)
-			return false
-		}
 		return true
 	}
 	var form cloudForm
@@ -70,15 +65,11 @@ func applyCloudLogin(c *gin.Context, req *storageSaveRequest, editing bool) bool
 	}
 	addition := micloud.Addition{UploadConcurrency: form.UploadConcurrency}
 	addition.RootFolderID = form.RootFolderID
-	if req.CloudLoginID != "" {
-		cloudLogins.Lock()
-		s := cloudLogins.sessions[req.CloudLoginID]
-		if s != nil && s.owner == c.GetString("device_key") && s.status == "authorized" &&
-			s.storageID == req.ID && time.Now().Before(s.expires) {
-			s.status, addition.Credentials = "saving", s.grant
-		}
-		cloudLogins.Unlock()
-		if addition.PassToken == "" {
+	if req.loginResult != nil {
+		// A finished sign-in (login_id): take the whole grant from the server
+		// side, never the service session or device state from the browser.
+		raw, _ := json.Marshal(req.loginResult)
+		if json.Unmarshal(raw, &addition.Credentials) != nil || addition.PassToken == "" {
 			common.ErrorStrResp(c, "the sign-in is not finished or has expired, sign in again", http.StatusConflict)
 			return false
 		}
@@ -97,19 +88,4 @@ func applyCloudLogin(c *gin.Context, req *storageSaveRequest, editing bool) bool
 	raw, _ := json.Marshal(addition)
 	req.Addition = string(raw)
 	return true
-}
-
-func finishCloudLogin(id string, saved bool) {
-	if id == "" {
-		return
-	}
-	cloudLogins.Lock()
-	defer cloudLogins.Unlock()
-	if s := cloudLogins.sessions[id]; s != nil && s.status == "saving" {
-		if saved {
-			s.removeLocked()
-		} else {
-			s.status = "authorized"
-		}
-	}
 }

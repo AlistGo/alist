@@ -278,30 +278,103 @@ func (y *Cloud189PC) findFileByName(ctx context.Context, searchName string, fold
 	}
 }
 
-func (y *Cloud189PC) loginByPassword(ctx context.Context) (err error) {
-	// 初始化登陆所需参数
-	if y.loginParam == nil {
-		if err = y.initLoginParam(ctx); err != nil {
-			// 验证码也通过错误返回
-			return err
+// loginByPassword signs in without user interaction (Init and session
+// renewal). A captcha is solved with the OCR API when one is configured;
+// otherwise the user has to sign in on the storage page.
+func (y *Cloud189PC) loginByPassword(ctx context.Context) error {
+	param, captcha, err := y.startPasswordLogin(ctx)
+	if err != nil {
+		return err
+	}
+	code := ""
+	if captcha != nil {
+		if code = y.ocrCaptcha(ctx, captcha); code == "" {
+			return errCaptchaRequired
 		}
 	}
-	defer func() {
-		// 销毁验证码
-		y.VCode = ""
-		// 销毁登陆参数
-		y.loginParam = nil
-		// 遇到错误，重新加载登陆参数(刷新验证码)
-		if err != nil && y.NoUseOcr {
-			if err1 := y.initLoginParam(ctx); err1 != nil {
-				err = fmt.Errorf("err1: %s \nerr2: %s", err, err1)
-			}
-		}
-	}()
+	return y.submitPassword(ctx, param, code)
+}
 
-	param := y.loginParam
-	var loginresp LoginResp
+// startPasswordLogin prepares a password sign-in. The returned image is the
+// captcha 189 Cloud asks for, or nil when none is needed.
+func (y *Cloud189PC) startPasswordLogin(ctx context.Context) (*LoginParam, []byte, error) {
+	if y.Username == "" || y.Password == "" {
+		return nil, nil, errors.New("enter the 189 Cloud username and password")
+	}
+	baseParam, err := y.initBaseParams(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	param := &LoginParam{baseLoginParam: baseParam}
+
+	// RSA public key for the username and password
+	var encryptConf EncryptConfResp
 	_, err = y.client.R().SetContext(ctx).
+		ForceContentType("application/json;charset=UTF-8").SetResult(&encryptConf).
+		SetFormData(map[string]string{"appId": APP_ID}).
+		Post(AUTH_URL + "/api/logbox/config/encryptConf.do")
+	if err != nil {
+		return nil, nil, err
+	}
+	if encryptConf.Data.PubKey == "" {
+		return nil, nil, errors.New("189pc: missing password encryption key")
+	}
+	param.jRsaKey = fmt.Sprintf("-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----", encryptConf.Data.PubKey)
+	param.RsaUsername = encryptConf.Data.Pre + RsaEncrypt(param.jRsaKey, y.Username)
+	param.RsaPassword = encryptConf.Data.Pre + RsaEncrypt(param.jRsaKey, y.Password)
+
+	resp, err := y.client.R().SetContext(ctx).
+		SetHeaders(y.loginHeaders(baseParam)).
+		SetFormData(map[string]string{
+			"appKey":      APP_ID,
+			"accountType": ACCOUNT_TYPE,
+			"userName":    param.RsaUsername,
+		}).Post(AUTH_URL + "/api/logbox/oauth2/needcaptcha.do")
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.String() == "0" {
+		return param, nil, nil
+	}
+
+	imgRes, err := y.client.R().SetContext(ctx).
+		SetQueryParams(map[string]string{
+			"token": param.CaptchaToken,
+			"REQID": param.ReqId,
+			"rnd":   fmt.Sprint(timestamp()),
+		}).
+		Get(AUTH_URL + "/api/logbox/oauth2/picCaptcha.do")
+	if err != nil {
+		return nil, nil, errors.New("189pc: failed to get the captcha")
+	}
+	if imgRes.Size() <= 20 {
+		return param, nil, nil
+	}
+	return param, imgRes.Body(), nil
+}
+
+// ocrCaptcha solves a captcha with the configured OCR API. It returns ""
+// when OCR is off or fails.
+func (y *Cloud189PC) ocrCaptcha(ctx context.Context, img []byte) string {
+	if y.NoUseOcr {
+		return ""
+	}
+	api := setting.GetStr(conf.OcrApi)
+	if api == "" {
+		return ""
+	}
+	res, err := base.RestyClient.R().SetContext(ctx).
+		SetMultipartField("image", "validateCode.png", "image/png", bytes.NewReader(img)).
+		Post(api)
+	if err != nil || jsoniter.Get(res.Body(), "status").ToInt() != 200 {
+		return ""
+	}
+	return jsoniter.Get(res.Body(), "result").ToString()
+}
+
+func (y *Cloud189PC) submitPassword(ctx context.Context, param *LoginParam, code string) error {
+	var loginresp LoginResp
+	_, err := y.client.R().SetContext(ctx).
 		ForceContentType("application/json;charset=UTF-8").SetResult(&loginresp).
 		SetHeaders(y.loginHeaders(param.baseLoginParam)).
 		SetFormData(map[string]string{
@@ -313,10 +386,9 @@ func (y *Cloud189PC) loginByPassword(ctx context.Context) (err error) {
 			"accountType":  ACCOUNT_TYPE,
 			"userName":     param.RsaUsername,
 			"password":     param.RsaPassword,
-			"validateCode": y.VCode,
+			"validateCode": code,
 			"captchaToken": param.CaptchaToken,
 			"returnUrl":    RETURN_URL,
-			// "mailSuffix":   "@189.cn",
 			"dynamicCheck": "FALSE",
 			"clientType":   CLIENT_TYPE,
 			"cb_SaveName":  "1",
@@ -329,81 +401,12 @@ func (y *Cloud189PC) loginByPassword(ctx context.Context) (err error) {
 		return err
 	}
 	if loginresp.ToUrl == "" {
-		return fmt.Errorf("login failed,No toUrl obtained, msg: %s", loginresp.Msg)
-	}
-
-	return y.exchangeSession(ctx, loginresp.ToUrl)
-}
-
-func (y *Cloud189PC) initLoginParam(ctx context.Context) error {
-	baseParam, err := y.initBaseParams(ctx)
-	if err != nil {
-		return err
-	}
-	param := LoginParam{baseLoginParam: baseParam}
-
-	// 获取rsa公钥
-	var encryptConf EncryptConfResp
-	_, err = y.client.R().SetContext(ctx).
-		ForceContentType("application/json;charset=UTF-8").SetResult(&encryptConf).
-		SetFormData(map[string]string{"appId": APP_ID}).
-		Post(AUTH_URL + "/api/logbox/config/encryptConf.do")
-	if err != nil {
-		return err
-	}
-
-	if encryptConf.Data.PubKey == "" {
-		return errors.New("189pc: missing password encryption key")
-	}
-	param.jRsaKey = fmt.Sprintf("-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----", encryptConf.Data.PubKey)
-	param.RsaUsername = encryptConf.Data.Pre + RsaEncrypt(param.jRsaKey, y.Username)
-	param.RsaPassword = encryptConf.Data.Pre + RsaEncrypt(param.jRsaKey, y.Password)
-	y.loginParam = &param
-
-	// 判断是否需要验证码
-	resp, err := y.client.R().SetContext(ctx).
-		SetHeaders(y.loginHeaders(baseParam)).
-		SetFormData(map[string]string{
-			"appKey":      APP_ID,
-			"accountType": ACCOUNT_TYPE,
-			"userName":    param.RsaUsername,
-		}).Post(AUTH_URL + "/api/logbox/oauth2/needcaptcha.do")
-	if err != nil {
-		return err
-	}
-	if resp.String() == "0" {
-		return nil
-	}
-
-	// 拉取验证码
-	imgRes, err := y.client.R().SetContext(ctx).
-		SetQueryParams(map[string]string{
-			"token": param.CaptchaToken,
-			"REQID": param.ReqId,
-			"rnd":   fmt.Sprint(timestamp()),
-		}).
-		Get(AUTH_URL + "/api/logbox/oauth2/picCaptcha.do")
-	if err != nil {
-		return fmt.Errorf("failed to obtain verification code")
-	}
-	if imgRes.Size() > 20 {
-		if setting.GetStr(conf.OcrApi) != "" && !y.NoUseOcr {
-			vRes, err := base.RestyClient.R().SetContext(ctx).
-				SetMultipartField("image", "validateCode.png", "image/png", bytes.NewReader(imgRes.Body())).
-				Post(setting.GetStr(conf.OcrApi))
-			if err != nil {
-				return err
-			}
-			if jsoniter.Get(vRes.Body(), "status").ToInt() == 200 {
-				y.VCode = jsoniter.Get(vRes.Body(), "result").ToString()
-				return nil
-			}
+		if loginresp.Msg == "" {
+			return errors.New("189 Cloud sign-in failed")
 		}
-
-		// 返回验证码图片给前端
-		return fmt.Errorf(`need img validate code: <img src="data:image/png;base64,%s"/>`, base64.StdEncoding.EncodeToString(imgRes.Body()))
+		return fmt.Errorf("189 Cloud sign-in failed: %s", loginresp.Msg)
 	}
-	return nil
+	return y.exchangeSession(ctx, loginresp.ToUrl)
 }
 
 // 普通上传

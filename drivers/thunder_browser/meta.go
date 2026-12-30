@@ -20,7 +20,7 @@ type ExpertAddition struct {
 	Username string `json:"username" required:"true" help:"login type is user,this is required"`
 	Password string `json:"password" required:"true" help:"login type is user,this is required"`
 	// 登录方式2
-	RefreshToken string `json:"refresh_token" required:"true" help:"login type is refresh_token,this is required"`
+	RefreshToken string `json:"refresh_token" required:"true" help:"login type is refresh_token,this is required. Filled in when you sign in on the storage page"`
 
 	SafePassword string `json:"safe_password" required:"true" help:"super safe password"` // 超级保险箱密码
 
@@ -30,8 +30,8 @@ type ExpertAddition struct {
 	CaptchaSign string `json:"captcha_sign" required:"true" help:"sign type is captcha_sign,this is required"`
 	Timestamp   string `json:"timestamp" required:"true" help:"sign type is captcha_sign,this is required"`
 
-	// 验证码
-	CaptchaToken string `json:"captcha_token"`
+	// Saved by the sign-in on the storage page; no need to fill in.
+	CaptchaToken string `json:"captcha_token" help:"Filled in when you sign in on the storage page"`
 
 	// 必要且影响登录,由签名决定
 	DeviceID      string `json:"device_id"  required:"false" default:""`
@@ -78,7 +78,7 @@ type Addition struct {
 	Username     string `json:"username" required:"true"`
 	Password     string `json:"password" required:"true"`
 	SafePassword string `json:"safe_password" required:"true"` // 超级保险箱密码
-	CaptchaToken string `json:"captcha_token"`
+	CaptchaToken string `json:"captcha_token" help:"Filled in when you sign in on the storage page"`
 	UseVideoUrl  bool   `json:"use_video_url" default:"false"`
 	RemoveWay    string `json:"remove_way" required:"true" type:"select" options:"trash,delete"`
 }
