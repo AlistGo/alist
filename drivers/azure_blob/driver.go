@@ -105,13 +105,18 @@ func (d *AzureBlob) List(ctx context.Context, dir model.Obj, args model.ListArgs
 
 		// Process directories
 		for _, blobPrefix := range page.Segment.BlobPrefixes {
-			objs = append(objs, &model.Object{
+			obj := &model.Object{
 				Name:     path.Base(strings.TrimSuffix(*blobPrefix.Name, "/")),
 				Path:     *blobPrefix.Name,
-				Modified: *blobPrefix.Properties.LastModified,
-				Ctime:    *blobPrefix.Properties.CreationTime,
+				Modified: d.Modified,
 				IsFolder: true,
-			})
+			}
+			// Only accounts with a hierarchical namespace return directory properties
+			if blobPrefix.Properties != nil {
+				obj.Modified = *blobPrefix.Properties.LastModified
+				obj.Ctime = *blobPrefix.Properties.CreationTime
+			}
+			objs = append(objs, obj)
 		}
 
 		// Process files
@@ -179,7 +184,9 @@ func (d *AzureBlob) Move(ctx context.Context, srcObj, dstDir model.Obj) (model.O
 // Rename changes the name of an existing object.
 func (d *AzureBlob) Rename(ctx context.Context, srcObj model.Obj, newName string) (model.Obj, error) {
 	srcPath := srcObj.GetPath()
-	dstPath := path.Join(path.Dir(srcPath), newName)
+	// Listed folders end with a slash, path.Dir would return the folder itself
+	trimmed := strings.TrimSuffix(srcPath, "/")
+	dstPath := trimmed[:strings.LastIndex(trimmed, "/")+1] + newName
 
 	if err := d.moveOrRename(ctx, srcPath, dstPath, srcObj.IsDir(), srcObj.GetSize()); err != nil {
 		return nil, fmt.Errorf("rename operation failed: %w", err)
