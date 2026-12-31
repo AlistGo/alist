@@ -95,8 +95,12 @@ type SFTP struct {
 }
 
 type MCP struct {
-	Enable bool `json:"enable" env:"ENABLE"`
-	Port   int  `json:"port" env:"PORT"`
+	OAuthClientID string `json:"oauth_client_id" env:"OAUTH_CLIENT_ID"`
+	OAuthRedirect string `json:"oauth_redirect" env:"OAUTH_REDIRECT"`
+	SiteEndpoint  bool   `json:"site_endpoint" env:"SITE_ENDPOINT"`
+	PublicURL     string `json:"public_url" env:"PUBLIC_URL"`
+	Enable        bool   `json:"enable" env:"ENABLE"`
+	Port          int    `json:"port" env:"PORT"`
 }
 
 type Config struct {

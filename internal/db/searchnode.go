@@ -83,7 +83,8 @@ func SearchNode(req model.SearchReq, useFullText bool) ([]model.SearchNode, int6
 		return nil, 0, errors.Wrapf(err, "failed get search items count")
 	}
 	var files []model.SearchNode
-	if err := searchDB.Order("name asc").Offset((req.Page - 1) * req.PerPage).Limit(req.PerPage).
+	// Break filename ties consistently across pages for cross-folder searches.
+	if err := searchDB.Order("name asc, parent asc").Offset((req.Page - 1) * req.PerPage).Limit(req.PerPage).
 		Find(&files).Error; err != nil {
 		return nil, 0, err
 	}

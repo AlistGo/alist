@@ -93,7 +93,28 @@ func GetAllUsers() ([]model.User, error) {
 
 func DeleteUserById(id uint) error {
 	return errors.WithStack(db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", id).Delete(&model.MCPUsage{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("kind = ? AND subject_id = ?", "user", id).Delete(&model.MCPAccessRule{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("user_id = ?", id).Delete(&model.MCPKey{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.MCPAlertReview{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.MCPReview{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.MCPActivity{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.MCPCall{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.MCPCallHour{}).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&model.User{}, id).Error

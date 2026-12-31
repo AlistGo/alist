@@ -45,6 +45,11 @@ the address is defined in config file`,
 		bootstrap.InitOfflineDownloadTools()
 		bootstrap.LoadStorages()
 		bootstrap.InitTaskManager()
+		reviewCtx, stopReviews := context.WithCancel(context.Background())
+		defer stopReviews()
+		if err := mcpserver.StartReviewStore(reviewCtx); err != nil {
+			utils.Log.Fatalf("Failed to recover MCP reviews: %v", err)
+		}
 		bootstrap.InitFRP()
 		if !flags.Debug && !flags.Dev {
 			gin.SetMode(gin.ReleaseMode)
@@ -182,6 +187,7 @@ the address is defined in config file`,
 		signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 		<-quit
 		utils.Log.Println("Shutdown server...")
+		stopReviews()
 		fs.ArchiveContentUploadTaskManager.RemoveAll()
 		frp.Instance.Stop()
 		Release()

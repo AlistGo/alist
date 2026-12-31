@@ -223,42 +223,11 @@ func (d *Yunpan360) buildUploadPlan(ctx context.Context, cached model.File, targ
 		plan.DirPath = "/"
 	}
 
-	totalChunks := 0
-	if size > 0 {
-		totalChunks = int((size + yunpanUploadChunkSize - 1) / yunpanUploadChunkSize)
+	chunks, fileHash, err := uploadChunks(ctx, cached, size, up)
+	if err != nil {
+		return nil, err
 	}
-	chunks := make([]openUploadChunk, 0, totalChunks)
-	var hashConcat strings.Builder
-	var hashed int64
-
-	for idx := 0; idx < totalChunks; idx++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		offset := int64(idx) * yunpanUploadChunkSize
-		chunkSize := yunpanUploadChunkSize
-		if remain := size - offset; remain < chunkSize {
-			chunkSize = remain
-		}
-
-		chunkHash, err := sha1HexReader(io.NewSectionReader(cached, offset, chunkSize))
-		if err != nil {
-			return nil, err
-		}
-
-		chunks = append(chunks, openUploadChunk{
-			Index:  idx + 1,
-			Offset: offset,
-			Size:   chunkSize,
-			Hash:   chunkHash,
-		})
-		hashConcat.WriteString(chunkHash)
-		hashed += chunkSize
-		reportByteProgress(up, hashed, size)
-	}
-
-	plan.Chunks = chunks
-	plan.FileHash = sha1HexString(hashConcat.String())
+	plan.Chunks, plan.FileHash = chunks, fileHash
 	if _, err := cached.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -273,6 +242,58 @@ func (d *Yunpan360) buildUploadPlan(ctx context.Context, cached model.File, targ
 		up(100)
 	}
 	return plan, nil
+}
+
+func uploadChunks(ctx context.Context, cached io.ReaderAt, size int64, up driver.UpdateProgress) ([]openUploadChunk, string, error) {
+	totalChunks := 0
+	if size > 0 {
+		totalChunks = int((size + yunpanUploadChunkSize - 1) / yunpanUploadChunkSize)
+	}
+	chunks := make([]openUploadChunk, 0, totalChunks)
+	var hashConcat strings.Builder
+	var hashed int64
+
+	for idx := 0; idx < totalChunks; idx++ {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		offset := int64(idx) * yunpanUploadChunkSize
+		chunkSize := yunpanUploadChunkSize
+		if remain := size - offset; remain < chunkSize {
+			chunkSize = remain
+		}
+
+		chunkHash, err := sha1HexReader(io.NewSectionReader(cached, offset, chunkSize))
+		if err != nil {
+			return nil, "", err
+		}
+
+		chunks = append(chunks, openUploadChunk{
+			Index:  idx + 1,
+			Offset: offset,
+			Size:   chunkSize,
+			Hash:   chunkHash,
+		})
+		hashConcat.WriteString(chunkHash)
+		hashed += chunkSize
+		reportByteProgress(up, hashed, size)
+	}
+
+	return chunks, sha1HexString(hashConcat.String()), nil
+}
+
+// List may report the provider's chunk-derived fhash in the same field
+// used for a whole-file SHA-1. Reuse the upload algorithm for verification.
+func (obj *YunpanObject) MatchesContent(data []byte) bool {
+	if int64(len(data)) != obj.GetSize() {
+		return false
+	}
+	want := obj.GetHash().GetHash(utils.SHA1)
+	if want == "" || strings.EqualFold(want, utils.HashData(utils.SHA1, data)) {
+		return true
+	}
+	_, fileHash, err := uploadChunks(context.Background(), bytes.NewReader(data), int64(len(data)), nil)
+	return err == nil && strings.EqualFold(want, fileHash)
 }
 
 func (d *Yunpan360) openDetectUpload(ctx context.Context, auth *OpenAuthInfo, plan *openUploadPlan) (*openUploadDetectResp, error) {

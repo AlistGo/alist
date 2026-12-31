@@ -16,24 +16,29 @@ import (
 func registerReadTools(s *mcpserver.MCPServer) {
 	// fs_list
 	s.AddTool(mcp.NewTool("fs_list",
+		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDescription("List files and directories at the given path"),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Directory path to list")),
+		mcp.WithString("cursor", mcp.Description("Limited keys: pass next_cursor with the same path and per_page instead of page.")),
 		mcp.WithNumber("page", mcp.Description("Page number (default: 1)")),
-		mcp.WithNumber("per_page", mcp.Description("Items per page (default: 30, max: 500)")),
-		mcp.WithBoolean("refresh", mcp.Description("Force refresh from storage (default: false)")),
+		mcp.WithNumber("per_page", mcp.Description("Items per page (limited keys: default 20, max 100; role keys: default 30, max 500)")),
+		mcp.WithBoolean("refresh", mcp.Description("Force refresh from storage (role keys only, default: false)")),
 	), toolHandlerWithAuth(handleFsList))
 
 	// fs_get
 	s.AddTool(mcp.NewTool("fs_get",
-		mcp.WithDescription("Get file or directory metadata"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDescription("Get file or directory metadata. Keys with organization access also get relocation_mode (review_required, preview_only or unsupported). This describes the mount only. A proposal still checks permissions and paths."),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Path to file or directory")),
 	), toolHandlerWithAuth(handleFsGet))
 
 	// fs_search
 	s.AddTool(mcp.NewTool("fs_search",
-		mcp.WithDescription("Search for files by keywords"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDescription("Search filenames by keyword. With a limited key, use / to search all permitted folders. Check coverage before assuming results are complete."),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Parent directory to search within")),
 		mcp.WithString("keywords", mcp.Required(), mcp.Description("Search keywords")),
+		mcp.WithString("cursor", mcp.Description("Limited keys: repeat the same search using next_cursor instead of page.")),
 		mcp.WithNumber("scope", mcp.Description("0=all, 1=dir only, 2=file only (default: 0)")),
 		mcp.WithNumber("page", mcp.Description("Page number (default: 1)")),
 		mcp.WithNumber("per_page", mcp.Description("Items per page (default: 20)")),
@@ -164,7 +169,7 @@ func handleFsSearch(ctx context.Context, user *model.User, req mcp.CallToolReque
 		return toolErrorf("invalid search request: %s", err.Error())
 	}
 
-	nodes, total, err := search.Search(ctx, searchReq)
+	nodes, _, err := search.Search(ctx, searchReq)
 	if err != nil {
 		return wrapError(err)
 	}
@@ -183,7 +188,7 @@ func handleFsSearch(ctx context.Context, user *model.User, req mcp.CallToolReque
 
 	return jsonResult(map[string]interface{}{
 		"content": filtered,
-		"total":   total,
+		"total":   len(filtered),
 	})
 }
 
