@@ -16,17 +16,17 @@ type fakeSearchIndex struct {
 	pageSizes []int
 }
 
-func (f *fakeSearchIndex) fetch(page, perPage int) ([]model.SearchNode, error) {
+func (f *fakeSearchIndex) fetch(page, perPage int) ([]model.SearchNode, int64, error) {
 	f.pageSizes = append(f.pageSizes, perPage)
 	start := (page - 1) * perPage
 	if start >= len(f.nodes) {
-		return nil, nil
+		return nil, int64(len(f.nodes)), nil
 	}
 	end := start + perPage
 	if end > len(f.nodes) {
 		end = len(f.nodes)
 	}
-	return f.nodes[start:end], nil
+	return f.nodes[start:end], int64(len(f.nodes)), nil
 }
 
 func searchNodes(count int, denied map[int]bool) []model.SearchNode {
@@ -144,5 +144,58 @@ func TestSearchPageWindowSaturates(t *testing.T) {
 	}
 	if start, end := searchPageWindow(2, math.MaxInt); start != math.MaxInt64 || end != math.MaxInt64 {
 		t.Fatalf("window(2, MaxInt) = (%d, %d), want saturated end", start, end)
+	}
+}
+
+func TestCollectSearchPageClampsHugePerPage(t *testing.T) {
+	index := &fakeSearchIndex{nodes: searchNodes(1200, nil)}
+
+	pageNodes, total, err := collectSearchPage(context.Background(), 1, 1000000, index.fetch, allowNotDenied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1200 {
+		t.Fatalf("total = %d, want 1200", total)
+	}
+	if len(pageNodes) != maxSearchPerPage {
+		t.Fatalf("page len = %d, want clamped %d", len(pageNodes), maxSearchPerPage)
+	}
+}
+
+func TestCollectSearchPageStopsAtMaxScanItems(t *testing.T) {
+	index := &fakeSearchIndex{nodes: searchNodes(maxSearchScanItems+2500, nil)}
+
+	pageNodes, total, err := collectSearchPage(context.Background(), 1, 10, index.fetch, allowNotDenied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != maxSearchScanItems {
+		t.Fatalf("total = %d, want scan cap %d", total, maxSearchScanItems)
+	}
+	if len(pageNodes) != 10 {
+		t.Fatalf("page len = %d, want 10", len(pageNodes))
+	}
+	if want := maxSearchScanItems / searchScanBatchSize; len(index.pageSizes) != want {
+		t.Fatalf("fetched %d batches, want %d", len(index.pageSizes), want)
+	}
+}
+
+func TestCollectSearchPageStopsWhenBackendTotalExhausted(t *testing.T) {
+	// Exactly one full batch: backendTotal lets the scan stop without an
+	// extra empty-page fetch.
+	index := &fakeSearchIndex{nodes: searchNodes(searchScanBatchSize, nil)}
+
+	pageNodes, total, err := collectSearchPage(context.Background(), 1, 10, index.fetch, allowNotDenied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != searchScanBatchSize {
+		t.Fatalf("total = %d, want %d", total, searchScanBatchSize)
+	}
+	if len(pageNodes) != 10 {
+		t.Fatalf("page len = %d, want 10", len(pageNodes))
+	}
+	if len(index.pageSizes) != 1 {
+		t.Fatalf("fetched %d batches, want 1", len(index.pageSizes))
 	}
 }
