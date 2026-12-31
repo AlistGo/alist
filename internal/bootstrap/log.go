@@ -51,7 +51,11 @@ func Log() {
 			Compress:   logConfig.Compress, // disabled by default
 		}
 		if flags.Debug || flags.Dev || flags.LogStd {
-			w = io.MultiWriter(os.Stdout, w)
+			out := os.Stdout
+			if flags.MCPStdio {
+				out = os.Stderr
+			}
+			w = io.MultiWriter(out, w)
 		}
 		logrus.SetOutput(w)
 	}

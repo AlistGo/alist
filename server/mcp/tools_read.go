@@ -3,40 +3,42 @@ package mcp
 import (
 	"context"
 	"path"
-	"strings"
 
-	"github.com/alist-org/alist/v3/internal/errs"
 	"github.com/alist-org/alist/v3/internal/fs"
 	"github.com/alist-org/alist/v3/internal/model"
-	"github.com/alist-org/alist/v3/internal/op"
 	"github.com/alist-org/alist/v3/internal/search"
+	"github.com/alist-org/alist/v3/pkg/utils"
 	"github.com/alist-org/alist/v3/server/common"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
-	"github.com/pkg/errors"
 )
 
 func registerReadTools(s *mcpserver.MCPServer) {
 	// fs_list
 	s.AddTool(mcp.NewTool("fs_list",
+		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDescription("List files and directories at the given path"),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Directory path to list")),
+		mcp.WithString("cursor", mcp.Description("Limited keys: pass next_cursor with the same path and per_page instead of page.")),
 		mcp.WithNumber("page", mcp.Description("Page number (default: 1)")),
-		mcp.WithNumber("per_page", mcp.Description("Items per page (default: 30, max: 500)")),
-		mcp.WithBoolean("refresh", mcp.Description("Force refresh from storage (default: false)")),
+		mcp.WithNumber("per_page", mcp.Description("Items per page (limited keys: default 20, max 100; role keys: default 30, max 500)")),
+		mcp.WithBoolean("refresh", mcp.Description("Force refresh from storage (role keys only, default: false)")),
 	), toolHandlerWithAuth(handleFsList))
 
 	// fs_get
 	s.AddTool(mcp.NewTool("fs_get",
-		mcp.WithDescription("Get file or directory metadata"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDescription("Get file or directory metadata. Keys with organization access also get relocation_mode (review_required, preview_only or unsupported). This describes the mount only. A proposal still checks permissions and paths."),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Path to file or directory")),
 	), toolHandlerWithAuth(handleFsGet))
 
 	// fs_search
 	s.AddTool(mcp.NewTool("fs_search",
-		mcp.WithDescription("Search for files by keywords"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDescription("Search filenames by keyword. With a limited key, use / to search all permitted folders. Check coverage before assuming results are complete."),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Parent directory to search within")),
 		mcp.WithString("keywords", mcp.Required(), mcp.Description("Search keywords")),
+		mcp.WithString("cursor", mcp.Description("Limited keys: repeat the same search using next_cursor instead of page.")),
 		mcp.WithNumber("scope", mcp.Description("0=all, 1=dir only, 2=file only (default: 0)")),
 		mcp.WithNumber("page", mcp.Description("Page number (default: 1)")),
 		mcp.WithNumber("per_page", mcp.Description("Items per page (default: 20)")),
@@ -56,6 +58,9 @@ func handleFsList(ctx context.Context, user *model.User, req mcp.CallToolRequest
 	}
 	page := intParam(req, "page", 1)
 	perPage := intParam(req, "per_page", 30)
+	if page < 1 || perPage < 1 {
+		return toolError("page and per_page must be positive")
+	}
 	if perPage > 500 {
 		perPage = 500
 	}
@@ -65,7 +70,7 @@ func handleFsList(ctx context.Context, user *model.User, req mcp.CallToolRequest
 	if err != nil {
 		return wrapError(err)
 	}
-	if err := checkAccess(user, reqPath); err != nil {
+	if err := checkRead(ctx, user, reqPath, true); err != nil {
 		return toolError(err.Error())
 	}
 
@@ -74,11 +79,23 @@ func handleFsList(ctx context.Context, user *model.User, req mcp.CallToolRequest
 		return wrapError(err)
 	}
 
+	// A parent exposed only for navigation must not disclose sibling names or counts.
+	if ctx.Value(adminBypassKey) != true && !common.HasPermission(common.MergeRolePermissions(user, reqPath), common.PermMCPAccess) {
+		visible := make([]model.Obj, 0)
+		for _, obj := range objs {
+			child, err := utils.JoinUnderBase(reqPath, obj.GetName())
+			if err == nil && obj.IsDir() && checkRead(ctx, user, child, true) == nil {
+				visible = append(visible, obj)
+			}
+		}
+		objs = visible
+	}
+
 	// Paginate
 	total := len(objs)
-	start := (page - 1) * perPage
-	if start > total {
-		start = total
+	start := total
+	if page-1 <= total/perPage {
+		start = (page - 1) * perPage
 	}
 	end := start + perPage
 	if end > total {
@@ -92,9 +109,9 @@ func handleFsList(ctx context.Context, user *model.User, req mcp.CallToolRequest
 	}
 
 	return jsonResult(map[string]interface{}{
-		"content": items,
-		"total":   total,
-		"page":    page,
+		"content":  items,
+		"total":    total,
+		"page":     page,
 		"per_page": perPage,
 	})
 }
@@ -109,7 +126,7 @@ func handleFsGet(ctx context.Context, user *model.User, req mcp.CallToolRequest)
 	if err != nil {
 		return wrapError(err)
 	}
-	if err := checkAccess(user, reqPath); err != nil {
+	if err := checkAccess(ctx, user, reqPath); err != nil {
 		return toolError(err.Error())
 	}
 
@@ -139,6 +156,9 @@ func handleFsSearch(ctx context.Context, user *model.User, req mcp.CallToolReque
 		return wrapError(err)
 	}
 
+	if err := checkAccess(ctx, user, parent); err != nil {
+		return toolError(err.Error())
+	}
 	searchReq := model.SearchReq{
 		Parent:   parent,
 		Keywords: keywords,
@@ -149,7 +169,7 @@ func handleFsSearch(ctx context.Context, user *model.User, req mcp.CallToolReque
 		return toolErrorf("invalid search request: %s", err.Error())
 	}
 
-	nodes, total, err := search.Search(ctx, searchReq)
+	nodes, _, err := search.Search(ctx, searchReq)
 	if err != nil {
 		return wrapError(err)
 	}
@@ -157,14 +177,10 @@ func handleFsSearch(ctx context.Context, user *model.User, req mcp.CallToolReque
 	// Filter by permission
 	filtered := make([]model.SearchNode, 0, len(nodes))
 	for _, node := range nodes {
-		if !strings.HasPrefix(node.Parent, user.BasePath) {
+		if !utils.IsSubPath(parent, node.Parent) {
 			continue
 		}
-		meta, err := op.GetNearestMeta(node.Parent)
-		if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-			continue
-		}
-		if !common.CanAccessWithRoles(user, meta, path.Join(node.Parent, node.Name), "") {
+		if checkAccess(ctx, user, path.Join(node.Parent, node.Name)) != nil {
 			continue
 		}
 		filtered = append(filtered, node)
@@ -172,7 +188,7 @@ func handleFsSearch(ctx context.Context, user *model.User, req mcp.CallToolReque
 
 	return jsonResult(map[string]interface{}{
 		"content": filtered,
-		"total":   total,
+		"total":   len(filtered),
 	})
 }
 
@@ -186,7 +202,7 @@ func handleFsDownloadURL(ctx context.Context, user *model.User, req mcp.CallTool
 	if err != nil {
 		return wrapError(err)
 	}
-	if err := checkAccess(user, reqPath); err != nil {
+	if err := checkAccess(ctx, user, reqPath); err != nil {
 		return toolError(err.Error())
 	}
 

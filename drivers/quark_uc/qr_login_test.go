@@ -2,21 +2,13 @@ package quark
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/alist-org/alist/v3/internal/driver"
-	"github.com/alist-org/alist/v3/internal/model"
-	"github.com/alist-org/alist/v3/internal/op"
-	"github.com/go-resty/resty/v2"
 	"github.com/google/uuid"
 )
 
@@ -222,108 +214,5 @@ func TestQRClientCheckMountAuthFailure(t *testing.T) {
 				t.Fatalf("got err=%v, want ErrQRInvalidCookie", err)
 			}
 		})
-	}
-}
-
-func TestQuarkDriverInitShowsQRAndAutoCompletesLogin(t *testing.T) {
-	// Mock Quark driver API server for /config after QR auth succeeds
-	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/1/clouddrive/config" {
-			writeJSON(w, http.StatusOK, Resp{Status: 200, Code: 0, Message: "ok"})
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer apiSrv.Close()
-
-	var pollCount atomic.Int32
-	qrTransport := qrTestTransport(func(req *http.Request) (*http.Response, error) {
-		endpoint := req.URL.Scheme + "://" + req.URL.Host + req.URL.Path
-		switch endpoint {
-		case quarkQRHomeURL:
-			return qrTestResponse(200, "<html>", "ctoken=csrf-1; Secure; Path=/"), nil
-		case quarkQRTokenURL:
-			return qrTestResponse(200, `{"status":2000000,"data":{"members":{"token":"drv-qr-token"}}}`), nil
-		case quarkQRTicketURL:
-			if pollCount.Add(1) == 1 {
-				return qrTestResponse(200, `{"status":50004001}`), nil
-			}
-			return qrTestResponse(200, `{"status":2000000,"data":{"members":{"service_ticket":"ST-drv"}}}`), nil
-		case quarkQRExchangeURL:
-			return qrTestResponse(200, `{"success":true}`, "__pus=p1; Path=/; Secure", "__puus=u1; Path=/; Secure"), nil
-		case quarkQRListURL:
-			return qrTestResponse(200, `{"status":200,"code":0,"data":{"list":[{"fid":"f1"}]}}`), nil
-		default:
-			return qrTestResponse(404, `{}`), nil
-		}
-	})
-
-	d := &QuarkOrUC{
-		Storage: model.Storage{MountPath: "/quark-qr-auto"},
-		config:  driver.Config{Name: "Quark", DefaultRoot: "0"},
-		conf: Conf{
-			ua:      "test-ua",
-			referer: "https://pan.quark.cn",
-			api:     apiSrv.URL + "/1/clouddrive",
-			pr:      "ucpro",
-		},
-		client:         resty.New(),
-		qrPollInterval: 10 * time.Millisecond,
-		qrClientFactory: func() *QRClient {
-			c := NewQRClient()
-			c.HTTPClient.Transport = qrTransport
-			return c
-		},
-	}
-	defer func() { _ = d.Drop(context.Background()) }()
-
-	err := d.Init(context.Background())
-	if err == nil || !strings.Contains(err.Error(), `data:image/png;base64,`) {
-		t.Fatalf("expected QR HTML prompt on empty cookie init, got: %v", err)
-	}
-	// Verify the embedded base64 payload decodes to a valid PNG image
-	idx := strings.Index(err.Error(), "data:image/png;base64,")
-	b64 := err.Error()[idx+len("data:image/png;base64,"):]
-	b64 = b64[:strings.Index(b64, `"`)]
-	pngBytes, decErr := base64.StdEncoding.DecodeString(b64)
-	if decErr != nil || !strings.HasPrefix(string(pngBytes), "\x89PNG") {
-		t.Fatalf("embedded QR payload is not a valid PNG: err=%v", decErr)
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		d.cookieMu.Lock()
-		ck := d.Cookie
-		d.cookieMu.Unlock()
-		if ck == "__pus=p1; __puus=u1" && d.Storage.Status == op.WORK {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatalf("expected background QR poller to save cookie and set status=work, got cookie=%q status=%q", d.Cookie, d.Storage.Status)
-}
-
-func TestUCDriverDoesNotStartQuarkQR(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusUnauthorized, Resp{Status: 401, Code: 31001, Message: "unauthorized"})
-	}))
-	defer srv.Close()
-
-	var qrStarted atomic.Bool
-	d := &QuarkOrUC{
-		Storage: model.Storage{MountPath: "/uc-empty"},
-		config:  driver.Config{Name: "UC", DefaultRoot: "0"},
-		conf:    Conf{ua: "test-ua", referer: "https://drive.uc.cn", api: srv.URL + "/1/clouddrive", pr: "UCBrowser"},
-		client:  resty.New(),
-		qrClientFactory: func() *QRClient {
-			qrStarted.Store(true)
-			return NewQRClient()
-		},
-	}
-	defer func() { _ = d.Drop(context.Background()) }()
-
-	err := d.Init(context.Background())
-	if qrStarted.Load() || (err != nil && strings.Contains(err.Error(), "data:image/png")) {
-		t.Fatalf("UC driver must not start Quark QR login: qrStarted=%v err=%v", qrStarted.Load(), err)
 	}
 }

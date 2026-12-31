@@ -20,7 +20,7 @@ type ExpertAddition struct {
 	Username string `json:"username" required:"true" help:"login type is user,this is required"`
 	Password string `json:"password" required:"true" help:"login type is user,this is required"`
 	// 登录方式2
-	RefreshToken string `json:"refresh_token" required:"true" help:"login type is refresh_token,this is required"`
+	RefreshToken string `json:"refresh_token" required:"true" help:"login type is refresh_token,this is required. Filled in when you sign in on the storage page"`
 
 	// 签名方法1
 	Algorithms string `json:"algorithms" required:"true" help:"sign type is algorithms,this is required" default:"kVy0WbPhiE4v6oxXZ88DvoA3Q,lON/AUoZKj8/nBtcE85mVbkOaVdVa,rLGffQrfBKH0BgwQ33yZofvO3Or,FO6HWqw,GbgvyA2,L1NU9QvIQIH7DTRt,y7llk4Y8WfYflt6,iuDp1WPbV3HRZudZtoXChxH4HNVBX5ZALe,8C28RTXmVcco0,X5Xh,7xe25YUgfGgD0xW3ezFS,,CKCR,8EmDjBo6h3eLaK7U6vU2Qys0NsMx,t2TeZBXKqbdP09Arh9C3"`
@@ -28,8 +28,8 @@ type ExpertAddition struct {
 	CaptchaSign string `json:"captcha_sign" required:"true" help:"sign type is captcha_sign,this is required"`
 	Timestamp   string `json:"timestamp" required:"true" help:"sign type is captcha_sign,this is required"`
 
-	// 验证码
-	CaptchaToken string `json:"captcha_token"`
+	// Saved by the sign-in on the storage page; no need to fill in.
+	CaptchaToken string `json:"captcha_token" help:"Filled in when you sign in on the storage page"`
 
 	// 必要且影响登录,由签名决定
 	DeviceID      string `json:"device_id"  required:"false" default:""`
@@ -73,7 +73,7 @@ type Addition struct {
 	driver.RootID
 	Username     string `json:"username" required:"true"`
 	Password     string `json:"password" required:"true"`
-	CaptchaToken string `json:"captcha_token"`
+	CaptchaToken string `json:"captcha_token" help:"Filled in when you sign in on the storage page"`
 	UseVideoUrl  bool   `json:"use_video_url" default:"true"`
 }
 

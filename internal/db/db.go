@@ -12,7 +12,7 @@ var db *gorm.DB
 
 func Init(d *gorm.DB) {
 	db = d
-	err := AutoMigrate(new(model.Storage), new(model.User), new(model.Meta), new(model.SettingItem), new(model.SearchNode), new(model.TaskItem), new(model.SSHPublicKey), new(model.Role), new(model.Label), new(model.LabelFileBinding), new(model.ObjFile), new(model.Session), new(model.Share))
+	err := AutoMigrate(new(model.Storage), new(model.User), new(model.Meta), new(model.SettingItem), new(model.SearchNode), new(model.TaskItem), new(model.SSHPublicKey), new(model.Role), new(model.Label), new(model.LabelFileBinding), new(model.ObjFile), new(model.Session), new(model.Share), new(model.MCPKey), new(model.MCPReview), new(model.MCPActivity), new(model.MCPAccessRule), new(model.MCPUsage), new(model.MCPCall), new(model.MCPCallHour), new(model.MCPAlertConfig), new(model.MCPAlertReview))
 	if err != nil {
 		log.Fatalf("failed migrate database: %s", err.Error())
 	}

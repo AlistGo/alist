@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 
 	"github.com/alist-org/alist/v3/internal/model"
 )
@@ -51,6 +52,47 @@ type Reader interface {
 
 type GetRooter interface {
 	GetRoot(ctx context.Context) (model.Obj, error)
+}
+
+// ExclusiveCreator is optional. Implementations must enforce creation without
+// replacement at the storage boundary, even after a concurrent write.
+type ExclusiveCreator interface {
+	CanCreateExclusive() bool
+	CreateExclusive(ctx context.Context, dir model.Obj, name string, data []byte) error
+}
+
+// ExclusiveDirectoryCreator creates only one missing child per call. Its
+// stable identity binds any subsequent children to the same directory.
+type ExclusiveDirectoryCreator interface {
+	DirectoryIdentity(dir model.Obj) (string, error)
+	MkdirExclusive(ctx context.Context, parent model.Obj, name, expected string) (string, error)
+}
+
+var ErrDirectoryUnconfirmed = errors.New("directory creation could not be verified")
+
+// Relocation contains raw objects resolved from the authorized paths. The
+// source parent binds an ID-based operation to the reviewed directory.
+type Relocation struct {
+	Source, SourceDir, TargetDir model.Obj
+	TargetName                   string
+}
+
+// ErrRelocationUnconfirmed means a remote change may already have committed.
+var ErrRelocationUnconfirmed = errors.New("relocation result could not be verified")
+
+// ExclusiveRelocator moves a regular file in one storage operation without
+// replacing an existing target. The driver checks its own opaque identity
+// token again at commit. It must never fall back to copy and remove.
+type ExclusiveRelocator interface {
+	CanRelocateExclusive() bool
+	RelocationVersion(ctx context.Context, r Relocation) (string, error)
+	RelocateExclusive(ctx context.Context, r Relocation, expected string) error
+}
+
+// ExclusiveFileValidator lets the preview reject provider-specific restrictions
+// before the owner is asked to approve or any source data is downloaded.
+type ExclusiveFileValidator interface {
+	SupportsExclusiveFile(name string, size int64) bool
 }
 
 type Getter interface {

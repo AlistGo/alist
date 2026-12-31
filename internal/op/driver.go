@@ -20,7 +20,16 @@ func RegisterDriver(driver DriverConstructor) {
 	tempDriver := driver()
 	tempConfig := tempDriver.Config()
 	registerDriverItems(tempConfig, tempDriver.GetAddition())
+	registerLoginMethods(tempConfig.Name, tempDriver)
 	driverMap[tempConfig.Name] = driver
+}
+
+func registerLoginMethods(name string, d driver.Driver) {
+	if l, ok := d.(driver.Login); ok {
+		info := driverInfoMap[name]
+		info.Login = l.LoginMethods()
+		driverInfoMap[name] = info
+	}
 }
 
 func GetDriver(name string) (DriverConstructor, error) {

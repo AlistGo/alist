@@ -7,7 +7,7 @@ import (
 
 type Addition struct {
 	driver.RootPath
-	Cookie   string `json:"cookie" type:"text" help:"Scan the QR code or enter the kdocs.cn Cookie containing wps_sid."`
+	Cookie   string `json:"cookie" type:"text" help:"Filled in when you sign in with the WPS QR code on this page. You can also paste a kdocs.cn Cookie containing wps_sid."`
 	Mode     string `json:"mode" type:"select" options:"Auto,Personal,Business" default:"Auto" help:"Fallback if WPS does not report the account type. Auto defaults to Personal."`
 	CustomUA string `json:"custom_ua" help:"Optional User-Agent for WPS requests."`
 }

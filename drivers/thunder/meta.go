@@ -20,7 +20,7 @@ type ExpertAddition struct {
 	Username string `json:"username" required:"true" help:"login type is user,this is required"`
 	Password string `json:"password" required:"true" help:"login type is user,this is required"`
 	// 登录方式2
-	RefreshToken string `json:"refresh_token" required:"true" help:"login type is refresh_token,this is required"`
+	RefreshToken string `json:"refresh_token" required:"true" help:"login type is refresh_token,this is required. Filled in when you sign in on the storage page"`
 
 	// 签名方法1
 	Algorithms string `json:"algorithms" required:"true" help:"sign type is algorithms,this is required" default:"9uJNVj/wLmdwKrJaVj/omlQ,Oz64Lp0GigmChHMf/6TNfxx7O9PyopcczMsnf,Eb+L7Ce+Ej48u,jKY0,ASr0zCl6v8W4aidjPK5KHd1Lq3t+vBFf41dqv5+fnOd,wQlozdg6r1qxh0eRmt3QgNXOvSZO6q/GXK,gmirk+ciAvIgA/cxUUCema47jr/YToixTT+Q6O,5IiCoM9B1/788ntB,P07JH0h6qoM6TSUAK2aL9T5s2QBVeY9JWvalf,+oK0AN"`
@@ -28,10 +28,8 @@ type ExpertAddition struct {
 	CaptchaSign string `json:"captcha_sign" required:"true" help:"sign type is captcha_sign,this is required"`
 	Timestamp   string `json:"timestamp" required:"true" help:"sign type is captcha_sign,this is required"`
 
-	// 验证码
-	CaptchaToken string `json:"captcha_token"`
-	// 信任密钥
-	CreditKey string `json:"credit_key" help:"credit key,used for login"`
+	// Saved by the sign-in on the storage page; no need to fill in.
+	CaptchaToken string `json:"captcha_token" help:"Filled in when you sign in on the storage page"`
 
 	// 必要且影响登录,由签名决定
 	DeviceID      string `json:"device_id" default:""`
@@ -75,13 +73,11 @@ type Addition struct {
 	driver.RootID
 	Username     string `json:"username" required:"true"`
 	Password     string `json:"password" required:"true"`
-	CaptchaToken string `json:"captcha_token"`
-	// 信任密钥
-	CreditKey string `json:"credit_key" help:"credit key,used for login"`
+	CaptchaToken string `json:"captcha_token" help:"Filled in when you sign in on the storage page"`
 	// 登录设备ID
 	DeviceID string `json:"device_id" default:""`
-	// 登录令牌（登录成功后自动保存，用于重启后恢复登录态，避免每次重启重新触发验证）
-	RefreshToken string `json:"refresh_token"`
+	// Saved after each sign-in so restarts do not sign in, and get verified, again.
+	RefreshToken string `json:"refresh_token" help:"Filled in when you sign in on the storage page"`
 }
 
 // 登录特征,用于判断是否重新登录

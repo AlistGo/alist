@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,9 +27,10 @@ import (
 
 func registerUploadTools(s *mcpserver.MCPServer) {
 	s.AddTool(mcp.NewTool("fs_upload",
-		mcp.WithDescription("Upload a local file to alist. Automatically uses direct internal upload (local deployment) or HTTP API upload (remote deployment)."),
+		mcp.WithDescription("Upload a file to AList. Supply content_base64 for HTTP clients or local_path for local STDIO."),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Destination path in alist including filename")),
-		mcp.WithString("local_path", mcp.Required(), mcp.Description("Absolute local file path to upload")),
+		mcp.WithString("content_base64", mcp.Description("Base64-encoded file content")),
+		mcp.WithString("local_path", mcp.Description("Absolute local file path (STDIO only)")),
 	), toolHandlerWithAuth(handleFsUpload))
 }
 
@@ -36,10 +39,6 @@ func handleFsUpload(ctx context.Context, user *model.User, req mcp.CallToolReque
 	if err != nil {
 		return toolError("path is required")
 	}
-	localPath, err := req.RequireString("local_path")
-	if err != nil {
-		return toolError("local_path is required")
-	}
 
 	reqPath, err := user.JoinPath(pathStr)
 	if err != nil {
@@ -47,8 +46,29 @@ func handleFsUpload(ctx context.Context, user *model.User, req mcp.CallToolReque
 	}
 	dir := stdpath.Dir(reqPath)
 
-	if err := checkManage(user, dir, common.PermWrite); err != nil {
+	if err := checkManage(ctx, user, dir, common.PermWrite); err != nil {
 		return toolError(err.Error())
+	}
+	if err := checkManage(ctx, user, reqPath, common.PermWrite); err != nil {
+		return toolError(err.Error())
+	}
+	if encoded, ok := req.GetArguments()["content_base64"].(string); ok {
+		if len(encoded) > base64.StdEncoding.EncodedLen(6<<20) {
+			return toolError("content_base64 exceeds 6 MiB decoded limit")
+		}
+		content, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return toolError("invalid content_base64")
+		}
+		return uploadReader(ctx, user, reqPath, bytes.NewReader(content), int64(len(content)))
+	}
+	// A remote caller's local_path would open a file on the AList host.
+	if ctx.Value(stdioKey) != true {
+		return toolError("content_base64 is required for remote uploads")
+	}
+	localPath, err := req.RequireString("local_path")
+	if err != nil {
+		return toolError("local_path or content_base64 is required")
 	}
 
 	if strings.Contains(conf.Conf.SiteURL, "://") {
@@ -69,6 +89,10 @@ func uploadDirectly(ctx context.Context, user *model.User, reqPath, localPath st
 		return toolErrorf("failed to stat local file: %s", err.Error())
 	}
 
+	return uploadReader(ctx, user, reqPath, file, info.Size())
+}
+
+func uploadReader(ctx context.Context, user *model.User, reqPath string, reader io.Reader, size int64) (*mcp.CallToolResult, error) {
 	dir := stdpath.Dir(reqPath)
 	name := stdpath.Base(reqPath)
 
@@ -76,11 +100,11 @@ func uploadDirectly(ctx context.Context, user *model.User, reqPath, localPath st
 		Ctx: ctx,
 		Obj: &model.Object{
 			Name:     name,
-			Size:     info.Size(),
+			Size:     size,
 			Modified: time.Now(),
 			IsFolder: false,
 		},
-		Reader:  io.NopCloser(file),
+		Reader:  io.NopCloser(reader),
 		Closers: utils.EmptyClosers(),
 	}
 

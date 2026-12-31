@@ -148,6 +148,14 @@ func addCacheObj(storage driver.Driver, path string, newObj model.Obj) {
 	}
 }
 
+// InvalidateFile forgets cached paths even when a provider's final response
+// was lost. A file change cannot affect any of the sibling directory listings.
+func InvalidateFile(storage driver.Driver, dir string, parent model.Obj, name string) {
+	delRecentWrite(storage, parent, name)
+	linkCache.Del(Key(storage, stdpath.Join(dir, name)))
+	listCache.Del(Key(storage, dir))
+}
+
 func ClearCache(storage driver.Driver, path string) {
 	objs, ok := listCache.Get(Key(storage, path))
 	if ok {

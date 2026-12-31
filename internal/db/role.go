@@ -3,6 +3,7 @@ package db
 import (
 	"github.com/alist-org/alist/v3/internal/model"
 	"github.com/pkg/errors"
+	"gorm.io/gorm"
 	"path"
 	"strings"
 )
@@ -67,7 +68,12 @@ func UpdateRole(r *model.Role) error {
 }
 
 func DeleteRole(id uint) error {
-	return errors.WithStack(db.Delete(&model.Role{}, id).Error)
+	return errors.WithStack(db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("kind = ? AND subject_id = ?", "role", id).Delete(&model.MCPAccessRule{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.Role{}, id).Error
+	}))
 }
 
 func UpdateRolePermissionsPathPrefix(oldPath, newPath string) ([]uint, error) {
