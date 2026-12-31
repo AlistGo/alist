@@ -26,10 +26,20 @@ type SearchResp struct {
 	Type int `json:"type"`
 }
 
-// searchScanBatchSize is the fixed page size used when scanning the search
-// index for permission filtering, independent of the client-requested
-// per_page so a small per_page cannot force many tiny backend queries.
-const searchScanBatchSize = 500
+const (
+	// searchScanBatchSize is the fixed page size used when scanning the
+	// search index for permission filtering, independent of the
+	// client-requested per_page so a small per_page cannot force many
+	// tiny backend queries.
+	searchScanBatchSize = 500
+	// maxSearchScanItems bounds how many raw hits one request scans, so a
+	// broad query on a large index cannot run unbounded backend queries.
+	maxSearchScanItems = 10000
+	// maxSearchPerPage caps the client-requested per_page, matching
+	// server/mcp/tools_read.go, so one response cannot buffer and
+	// serialize an arbitrarily large page.
+	maxSearchPerPage = 500
+)
 
 // searchPageWindow returns the [start, end) range of authorized results that
 // belong to the requested page. The arithmetic saturates instead of
@@ -56,20 +66,27 @@ func searchPageWindow(page, perPage int) (start, end int64) {
 
 // collectSearchPage scans search results in fixed-size batches, applies the
 // allow filter to every hit, and returns only the requested page of
-// authorized results together with the full authorized total. Only the
-// requested page is buffered, so memory stays bounded by per_page no matter
-// how many results match. Scanning stops as soon as ctx is canceled.
+// authorized results together with the authorized total among the scanned
+// hits. Only the requested page is buffered, and per_page is clamped to
+// maxSearchPerPage, so memory stays bounded no matter how many results
+// match. Scanning stops at maxSearchScanItems raw hits, when the backend
+// total is exhausted, or as soon as ctx is canceled. fetch returns the
+// batch, the backend's total hit count, and an error.
 func collectSearchPage(ctx context.Context, page, perPage int,
-	fetch func(page, perPage int) ([]model.SearchNode, error),
+	fetch func(page, perPage int) ([]model.SearchNode, int64, error),
 	allow func(model.SearchNode) bool) ([]model.SearchNode, int64, error) {
+	if perPage > maxSearchPerPage {
+		perPage = maxSearchPerPage
+	}
 	start, end := searchPageWindow(page, perPage)
 	var pageNodes []model.SearchNode
 	var total int64
-	for batchPage := 1; ; batchPage++ {
+	var scanned int64
+	for batchPage := 1; scanned < maxSearchScanItems; batchPage++ {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		nodes, err := fetch(batchPage, searchScanBatchSize)
+		nodes, backendTotal, err := fetch(batchPage, searchScanBatchSize)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -77,15 +94,18 @@ func collectSearchPage(ctx context.Context, page, perPage int,
 			break
 		}
 		for _, node := range nodes {
-			if !allow(node) {
-				continue
+			scanned++
+			if allow(node) {
+				if total >= start && total < end {
+					pageNodes = append(pageNodes, node)
+				}
+				total++
 			}
-			if total >= start && total < end {
-				pageNodes = append(pageNodes, node)
+			if scanned >= maxSearchScanItems {
+				break
 			}
-			total++
 		}
-		if len(nodes) < searchScanBatchSize {
+		if len(nodes) < searchScanBatchSize || (backendTotal > 0 && scanned >= backendTotal) {
 			break
 		}
 	}
@@ -112,21 +132,38 @@ func Search(c *gin.Context) {
 		return
 	}
 	page, perPage := req.Page, req.PerPage
-	fetch := func(batchPage, batchSize int) ([]model.SearchNode, error) {
+	if perPage > maxSearchPerPage {
+		perPage = maxSearchPerPage
+	}
+	fetch := func(batchPage, batchSize int) ([]model.SearchNode, int64, error) {
 		req.Page = batchPage
 		req.PerPage = batchSize
-		nodes, _, err := search.Search(c, req.SearchReq)
-		return nodes, err
+		return search.Search(c, req.SearchReq)
 	}
+	// Cache GetNearestMeta per parent directory for this request, since
+	// many hits usually share the same parent.
+	type metaEntry struct {
+		meta *model.Meta
+		ok   bool
+	}
+	metaCache := make(map[string]metaEntry)
 	allow := func(node model.SearchNode) bool {
 		if !strings.HasPrefix(node.Parent, user.BasePath) {
 			return false
 		}
-		meta, err := op.GetNearestMeta(node.Parent)
-		if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
+		entry, cached := metaCache[node.Parent]
+		if !cached {
+			meta, err := op.GetNearestMeta(node.Parent)
+			entry = metaEntry{
+				meta: meta,
+				ok:   err == nil || errors.Is(errors.Cause(err), errs.MetaNotFound),
+			}
+			metaCache[node.Parent] = entry
+		}
+		if !entry.ok {
 			return false
 		}
-		return common.CanAccessWithRoles(user, meta, path.Join(node.Parent, node.Name), req.Password)
+		return common.CanAccessWithRoles(user, entry.meta, path.Join(node.Parent, node.Name), req.Password)
 	}
 	pageNodes, total, err := collectSearchPage(c.Request.Context(), page, perPage, fetch, allow)
 	if err != nil {
