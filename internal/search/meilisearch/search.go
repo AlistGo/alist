@@ -170,8 +170,8 @@ func (m *Meilisearch) DelDirChild(ctx context.Context, prefix string) error {
 
 func (m *Meilisearch) Del(ctx context.Context, prefix string) error {
 	prefix = utils.FixAndCleanPath(prefix)
-	dir, name := path.Split(prefix)
-	get, err := m.getDocumentsByParent(ctx, dir[:len(dir)-1])
+	dir, name := path.Dir(prefix), path.Base(prefix)
+	get, err := m.getDocumentsByParent(ctx, dir)
 	if err != nil {
 		return err
 	}
