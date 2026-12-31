@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"sort"
 	"strings"
 	"time"
@@ -148,8 +147,7 @@ func (d *AzureBlob) deleteFolder(ctx context.Context, prefix string) error {
 		for _, blob := range globs {
 			blobName := *blob.Name
 			if isDirectory(blob) {
-				// remove trailing slash for directory names
-				dirPaths = append(dirPaths, strings.TrimSuffix(blobName, "/"))
+				dirPaths = append(dirPaths, blobName)
 			} else {
 				filePaths = append(filePaths, blobName)
 			}
@@ -266,6 +264,11 @@ func ensureTrailingSlash(path string) string {
 
 // moveOrRename moves or renames blobs or directories from source to destination.
 func (d *AzureBlob) moveOrRename(ctx context.Context, srcPath, dstPath string, isDir bool, srcSize int64) error {
+	// The source is deleted after the copy, which would leave nothing
+	if strings.TrimSuffix(srcPath, "/") == strings.TrimSuffix(dstPath, "/") {
+		return nil
+	}
+
 	if isDir {
 		// Normalize paths for directory operations
 		srcPath = ensureTrailingSlash(srcPath)
@@ -281,9 +284,10 @@ func (d *AzureBlob) moveOrRename(ctx context.Context, srcPath, dstPath string, i
 		for _, item := range blobs {
 			srcBlobName := *item.Name
 			relPath := strings.TrimPrefix(srcBlobName, srcPath)
-			itemDstPath := path.Join(dstPath, relPath)
+			itemDstPath := dstPath + relPath
 
-			if isDirectory(item) {
+			// Blobs with a trailing slash are copied, they may have content
+			if isDirectory(item) && !strings.HasSuffix(srcBlobName, "/") {
 				// Create directory marker at destination
 				if err := d.mkDir(ctx, itemDstPath); err != nil {
 					return fmt.Errorf("failed to create directory marker [%s]: %w", itemDstPath, err)
