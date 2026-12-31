@@ -339,11 +339,3 @@ type LoginReviewResp struct {
 	UserID           string `json:"userID"`
 	VerifyType       string `json:"verifyType"`
 }
-
-// ReviewData 验证数据
-type ReviewData struct {
-	Creditkey  string `json:"creditkey"`
-	Reviewurl  string `json:"reviewurl"`
-	Deviceid   string `json:"deviceid"`
-	Devicesign string `json:"devicesign"`
-}

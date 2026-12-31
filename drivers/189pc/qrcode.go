@@ -2,20 +2,17 @@ package _189pc
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math/rand"
 	"net/http/cookiejar"
 	"regexp"
 	"time"
-
-	"github.com/skip2/go-qrcode"
 )
 
 const (
 	qrPollInterval = 2 * time.Second
-	qrPollTimeout  = 20 * time.Second
+	qrPollFailures = 3 // consecutive failed polls that end a QR sign-in
 )
 
 func (y *Cloud189PC) loginHeaders(p baseLoginParam) map[string]string {
@@ -40,13 +37,15 @@ func (y *Cloud189PC) postLogin(ctx context.Context, p baseLoginParam, action str
 	return nil
 }
 
-// 新版登录页在跳转 URL 中提供 lt 和 reqId，旧版直接在页面中提供全部参数。
+// initBaseParams opens the login page. The new page passes lt and reqId in the
+// redirect URL; the old page has every parameter in its HTML.
 func (y *Cloud189PC) initBaseParams(ctx context.Context) (baseLoginParam, error) {
 	var p baseLoginParam
 	if y.UserFinger == "" {
 		y.UserFinger = fmt.Sprint(rand.Int63n(9e9) + 1e9)
 	}
-	// 运行期间密码续登复用当前账号的 Cookie，避免并发请求期间更换 Jar。
+	// A password sign-in while running reuses the account cookies, so the jar
+	// is not replaced under concurrent requests.
 	if y.tokenInfo.Load() == nil {
 		jar, _ := cookiejar.New(nil)
 		y.client.SetCookieJar(jar)
@@ -96,83 +95,49 @@ func (y *Cloud189PC) initBaseParams(ctx context.Context) (baseLoginParam, error)
 	return p, nil
 }
 
-func (p *qrLoginParam) prompt(message string) error {
-	png, err := qrcode.Encode(p.UUID, qrcode.Medium, 256)
+// QR sign-in states reported by qrcodeLoginState.do.
+const (
+	qrStateDone    = 0
+	qrStateWaiting = -106
+	qrStateScanned = -11002
+	qrStateExpired = -11001
+)
+
+// getQRCode starts a QR sign-in. The UUID is the QR code content.
+func (y *Cloud189PC) getQRCode(ctx context.Context) (*qrLoginParam, error) {
+	base, err := y.initBaseParams(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return fmt.Errorf(`need verify: %s<br><img src="data:image/png;base64,%s"/>`, message, base64.StdEncoding.EncodeToString(png))
+	var p qrLoginParam
+	if err := y.postLogin(ctx, base, "getUUID.do", map[string]string{"appId": APP_ID}, &p); err != nil {
+		return nil, err
+	}
+	if p.UUID == "" || p.EncryUUID == "" {
+		return nil, errors.New("189pc: missing QR login parameters")
+	}
+	p.baseLoginParam = base
+	return &p, nil
 }
 
-func (y *Cloud189PC) loginByQRCode(ctx context.Context) error {
-	// 第一次保存只展示二维码。更新存储会复用驱动实例及其 Cookie。
-	if y.qrParam == nil {
-		base, err := y.initBaseParams(ctx)
-		if err != nil {
-			return err
-		}
-		var p qrLoginParam
-		if err := y.postLogin(ctx, base, "getUUID.do", map[string]string{"appId": APP_ID}, &p); err != nil {
-			return err
-		}
-		if p.UUID == "" || p.EncryUUID == "" {
-			return errors.New("189pc: missing QR login parameters")
-		}
-		p.baseLoginParam = base
-		y.qrParam = &p
-		return p.prompt("Scan the QR code with the 189 Cloud app, confirm the sign-in, then save the storage again")
+// qrState asks once whether the QR code was scanned and confirmed.
+func (y *Cloud189PC) qrState(ctx context.Context, p *qrLoginParam) (int, string, error) {
+	now := time.Now()
+	var state struct {
+		Status      *int
+		RedirectURL string
 	}
-
-	p := y.qrParam
-	poll, cancel := context.WithTimeout(ctx, qrPollTimeout)
-	defer cancel()
-	message := "Waiting for the scan: scan the QR code, confirm, then save the storage again"
-	for {
-		now := time.Now()
-		var state struct {
-			Status      *int
-			RedirectURL string
-		}
-		err := y.postLogin(poll, p.baseLoginParam, "qrcodeLoginState.do", map[string]string{
-			"appId": APP_ID, "clientType": "1", "returnUrl": RETURN_URL,
-			"paramId": p.ParamId, "uuid": p.UUID, "encryuuid": p.EncryUUID,
-			"cb_SaveName": "3", "isOauth2": "false", "state": "",
-			"date": now.Format("2006-01-0215:04:05.000"), "timeStamp": fmt.Sprint(now.UnixMilli()),
-		}, &state)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if poll.Err() != nil {
-			return p.prompt(message)
-		}
-		if err != nil {
-			return err
-		}
-		if state.Status == nil {
-			return errors.New("189pc: missing QR login status")
-		}
-		switch *state.Status {
-		case 0:
-			y.qrParam = nil
-			return y.exchangeSession(ctx, state.RedirectURL)
-		case -106:
-			message = "Waiting for the scan: scan the QR code, confirm, then save the storage again"
-		case -11002:
-			message = "Scanned: confirm the sign-in on your phone, then save the storage again"
-		case -11001:
-			y.qrParam = nil
-			return errors.New("QR code expired: save the storage again to get a new one")
-		default:
-			y.qrParam = nil
-			return fmt.Errorf("189pc: QR login failed (status %d)", *state.Status)
-		}
-		select {
-		case <-poll.Done():
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return p.prompt(message)
-		case <-time.After(qrPollInterval):
-		}
+	err := y.postLogin(ctx, p.baseLoginParam, "qrcodeLoginState.do", map[string]string{
+		"appId": APP_ID, "clientType": "1", "returnUrl": RETURN_URL,
+		"paramId": p.ParamId, "uuid": p.UUID, "encryuuid": p.EncryUUID,
+		"cb_SaveName": "3", "isOauth2": "false", "state": "",
+		"date": now.Format("2006-01-0215:04:05.000"), "timeStamp": fmt.Sprint(now.UnixMilli()),
+	}, &state)
+	if err != nil {
+		return 0, "", err
 	}
+	if state.Status == nil {
+		return 0, "", errors.New("189pc: missing QR login status")
+	}
+	return *state.Status, state.RedirectURL, nil
 }
