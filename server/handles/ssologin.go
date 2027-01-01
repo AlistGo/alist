@@ -172,6 +172,24 @@ func autoRegister(username, userID string, err error) (*model.User, error) {
 	return user, nil
 }
 
+// oidcSupportedSigningAlgs lists the asymmetric JOSE algorithms accepted when
+// verifying OIDC ID tokens. go-oidc defaults to RS256 only, which rejects
+// providers that sign ID tokens with EdDSA (Ed25519), e.g. Pocket-ID.
+// Symmetric algorithms and "none" are deliberately not accepted.
+var oidcSupportedSigningAlgs = []string{
+	oidc.RS256, oidc.RS384, oidc.RS512,
+	oidc.ES256, oidc.ES384, oidc.ES512,
+	oidc.PS256, oidc.PS384, oidc.PS512,
+	"EdDSA",
+}
+
+func oidcVerifierConfig(clientID string) *oidc.Config {
+	return &oidc.Config{
+		ClientID:             clientID,
+		SupportedSigningAlgs: oidcSupportedSigningAlgs,
+	}
+}
+
 func parseJWT(p string) ([]byte, error) {
 	parts := strings.Split(p, ".")
 	if len(parts) < 2 {
@@ -217,9 +235,7 @@ func OIDCLoginCallback(c *gin.Context) {
 		common.ErrorStrResp(c, "no id_token found in oauth2 token", 400)
 		return
 	}
-	verifier := provider.Verifier(&oidc.Config{
-		ClientID: clientId,
-	})
+	verifier := provider.Verifier(oidcVerifierConfig(clientId))
 	_, err = verifier.Verify(c, rawIDToken)
 	if err != nil {
 		common.ErrorResp(c, err, 400)
