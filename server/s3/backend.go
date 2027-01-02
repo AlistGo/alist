@@ -93,25 +93,18 @@ func (b *s3Backend) ListBucket(ctx context.Context, bucketName string, prefix *g
 		return nil, err
 	}
 
-	response, err = b.pager(response, page)
-	if err != nil {
-		return nil, err
-	}
-	// gofakes3 会在分页后补入当前目录占位对象，但零时间会使 XML 缺少
-	// LastModified。提前提供完整对象，避免 HBS 等客户端解析失败。
+	// gofakes3 会补入当前目录占位对象，但零时间会使 XML 缺少 LastModified，
+	// 避免 HBS 等客户端解析失败，这里提供完整对象并参与分页。
+	// Pages without it get gofakes3's copy removed in dropExtraDirMarker.
 	if strings.HasSuffix(prefix.Prefix, "/") {
-		for _, item := range response.Contents {
-			if item.Key == prefix.Prefix {
-				return response, nil
-			}
-		}
 		response.Add(&gofakes3.Content{
 			Key:          prefix.Prefix,
 			LastModified: gofakes3.NewContentTime(time.Now().UTC()),
 			StorageClass: gofakes3.StorageStandard,
 		})
 	}
-	return response, nil
+
+	return b.pager(response, page)
 }
 
 // HeadObject returns the fileinfo for the given object name.
