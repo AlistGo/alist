@@ -10,57 +10,39 @@ import (
 
 // pager splits the object list into smulitply pages.
 func (db *s3Backend) pager(list *gofakes3.ObjectList, page gofakes3.ListBucketPage) (*gofakes3.ObjectList, error) {
-	// sort by alphabet
+	// Prefixes and keys share one marker, so page through both in key order.
 	sort.Slice(list.CommonPrefixes, func(i, j int) bool {
 		return list.CommonPrefixes[i].Prefix < list.CommonPrefixes[j].Prefix
 	})
-	// sort by modtime
 	sort.Slice(list.Contents, func(i, j int) bool {
-		return list.Contents[i].LastModified.Before(list.Contents[j].LastModified.Time)
+		return list.Contents[i].Key < list.Contents[j].Key
 	})
 	tokens := page.MaxKeys
 	if tokens == 0 {
 		tokens = 1000
 	}
+	prefixes, contents := list.CommonPrefixes, list.Contents
 	if page.HasMarker {
-		for i, obj := range list.Contents {
-			if obj.Key == page.Marker {
-				list.Contents = list.Contents[i+1:]
-				break
-			}
-		}
-		for i, obj := range list.CommonPrefixes {
-			if obj.Prefix == page.Marker {
-				list.CommonPrefixes = list.CommonPrefixes[i+1:]
-				break
-			}
-		}
+		prefixes = prefixes[sort.Search(len(prefixes), func(i int) bool { return prefixes[i].Prefix > page.Marker }):]
+		contents = contents[sort.Search(len(contents), func(i int) bool { return contents[i].Key > page.Marker }):]
 	}
 
 	response := gofakes3.NewObjectList()
-	for _, obj := range list.CommonPrefixes {
-		if tokens <= 0 {
-			break
-		}
-		response.AddPrefix(obj.Prefix)
-		tokens--
-	}
-
-	for _, obj := range list.Contents {
-		if tokens <= 0 {
-			break
-		}
-		response.Add(obj)
-		tokens--
-	}
-
-	if len(list.CommonPrefixes)+len(list.Contents) > int(page.MaxKeys) {
-		response.IsTruncated = true
-		if len(response.Contents) > 0 {
-			response.NextMarker = response.Contents[len(response.Contents)-1].Key
+	for ; tokens > 0 && len(prefixes)+len(contents) > 0; tokens-- {
+		if len(contents) == 0 || (len(prefixes) > 0 && prefixes[0].Prefix < contents[0].Key) {
+			response.AddPrefix(prefixes[0].Prefix)
+			response.NextMarker = prefixes[0].Prefix
+			prefixes = prefixes[1:]
 		} else {
-			response.NextMarker = response.CommonPrefixes[len(response.CommonPrefixes)-1].Prefix
+			response.Add(contents[0])
+			response.NextMarker = contents[0].Key
+			contents = contents[1:]
 		}
+	}
+
+	response.IsTruncated = len(prefixes)+len(contents) > 0
+	if !response.IsTruncated {
+		response.NextMarker = ""
 	}
 
 	return response, nil

@@ -10,6 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -22,7 +25,8 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestListObjectsDirectoryMarkerLastModified(t *testing.T) {
+func initListTestDB(t *testing.T) {
+	t.Helper()
 	conf.Conf = conf.DefaultConfig()
 	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -35,6 +39,10 @@ func TestListObjectsDirectoryMarkerLastModified(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	db.Init(database)
+}
+
+func TestListObjectsDirectoryMarkerLastModified(t *testing.T) {
+	initListTestDB(t)
 
 	root := t.TempDir()
 	for _, dir := range []string{"photos", "empty"} {
@@ -117,6 +125,121 @@ func TestListObjectsDirectoryMarkerLastModified(t *testing.T) {
 						if item.Key == "photos/photo.jpg" && item.Size != 5 {
 							t.Errorf("photo size=%d, want 5", item.Size)
 						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// The directory placeholder counts towards max-keys and the marker like any
+// other entry.
+func TestListObjectsPagesDirectoryMarker(t *testing.T) {
+	initListTestDB(t)
+	root := t.TempDir()
+	for _, name := range []string{"docs/a", "docs/b", "docs/c", "docs/d/x", "docs/e/y"} {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addition, err := json.Marshal(map[string]string{"root_folder_path": root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := op.CreateStorage(context.Background(), model.Storage{
+		Driver: "Local", MountPath: "/s3-page-test", Addition: string(addition),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := op.DeleteStorageById(context.Background(), id); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := op.SaveSettingItem(&model.SettingItem{
+		Key: conf.S3Buckets, Value: `[{"name":"paged","path":"/s3-page-test"}]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewServer(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, version := range []string{"1", "2"} {
+		for _, delimiter := range []string{"", "/"} {
+			for maxKeys := 1; maxKeys <= 7; maxKeys++ {
+				t.Run(fmt.Sprintf("v%s/delimiter=%s/max-keys=%d", version, delimiter, maxKeys), func(t *testing.T) {
+					query := url.Values{"prefix": {"docs/"}, "max-keys": {strconv.Itoa(maxKeys)}}
+					if version == "2" {
+						query.Set("list-type", "2")
+					}
+					if delimiter != "" {
+						query.Set("delimiter", delimiter)
+					}
+					var got []string
+					markers := map[string]bool{}
+					for {
+						w := httptest.NewRecorder()
+						handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/paged?"+query.Encode(), nil))
+						if w.Code != http.StatusOK {
+							t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+						}
+						var result struct {
+							Contents              []struct{ Key, LastModified string }
+							CommonPrefixes        []struct{ Prefix string }
+							KeyCount              int
+							IsTruncated           bool
+							NextMarker            string
+							NextContinuationToken string
+						}
+						if err := xml.Unmarshal(w.Body.Bytes(), &result); err != nil {
+							t.Fatal(err)
+						}
+						size := len(result.Contents) + len(result.CommonPrefixes)
+						if size > maxKeys || (version == "2" && result.KeyCount != size) {
+							t.Fatalf("page has %d entries and KeyCount=%d: %s", size, result.KeyCount, w.Body.String())
+						}
+						last := ""
+						for _, item := range result.Contents {
+							if item.LastModified == "" {
+								t.Errorf("key %q has no LastModified", item.Key)
+							}
+							got = append(got, item.Key)
+							last = item.Key
+						}
+						for _, item := range result.CommonPrefixes {
+							got = append(got, item.Prefix)
+						}
+						if !result.IsTruncated {
+							break
+						}
+						marker, param := result.NextContinuationToken, "continuation-token"
+						if version == "1" {
+							// Without a delimiter, v1 clients continue from the last key.
+							marker, param = result.NextMarker, "marker"
+							if delimiter == "" {
+								marker = last
+							}
+						}
+						if marker == "" || markers[marker] {
+							t.Fatalf("listing does not advance past %q, got %v", marker, got)
+						}
+						markers[marker] = true
+						query.Set(param, marker)
+					}
+					want := []string{"docs/", "docs/a", "docs/b", "docs/c", "docs/d/x", "docs/e/y"}
+					if delimiter != "" {
+						want = []string{"docs/", "docs/a", "docs/b", "docs/c", "docs/d", "docs/e"}
+					}
+					sort.Strings(got)
+					if !reflect.DeepEqual(got, want) {
+						t.Errorf("got %v, want %v", got, want)
 					}
 				})
 			}
